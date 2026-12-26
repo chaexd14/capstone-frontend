@@ -39,6 +39,7 @@ import { CandidateAnalysisModal } from "./CandidateAnalysisModal";
 import { CandidateWorkflowPanel } from "./CandidateWorkflowPanel";
 import { prefetchCandidateWorkflow } from "./CandidateWorkflowContent";
 import { PipelineReportDialog } from "./PipelineReportDialog";
+import { PipelineBoardSkeleton } from "./AdminSkeletons";
 import { ServerPagination } from "@/components/ui/server-pagination";
 import { invalidatePaginatedCache, usePaginatedApi } from "@/hooks/use-paginated-api";
 
@@ -106,6 +107,7 @@ export function RecruitmentPipelineView() {
   const {
     data: applicationsPage,
     loading: pageLoading,
+    isFetching: pageFetching,
     setData: setApplicationsPage,
   } = usePaginatedApi<Application>(applicationsEndpoint);
   const applications = useMemo(() => {
@@ -393,7 +395,9 @@ export function RecruitmentPipelineView() {
         }
       />
 
-      {visibleApplications.length === 0 ? (
+      {pageLoading && !applicationsPage && contextApplications.length === 0 ? (
+        <PipelineBoardSkeleton />
+      ) : visibleApplications.length === 0 ? (
         <EmptyState
           title={applications.length === 0 ? "The pipeline is ready" : "No candidates match this view"}
           description={
@@ -410,7 +414,13 @@ export function RecruitmentPipelineView() {
           <p className="text-sm text-muted-foreground md:hidden">
             Swipe horizontally to review every pipeline stage.
           </p>
-          <div className="overflow-x-auto pb-3" aria-label="Candidate pipeline board">
+          <div
+            className={cn(
+              "overflow-x-auto pb-3 transition-opacity duration-150",
+              pageFetching && "opacity-60"
+            )}
+            aria-label="Candidate pipeline board"
+          >
             <div className="grid min-w-[2100px] grid-cols-6 gap-3">
               {PIPELINE.map((stage) => {
                 const stageApplications = applicationsByStage.get(stage.status) ?? [];
@@ -597,7 +607,7 @@ export function RecruitmentPipelineView() {
           pageSize={applicationsPage.page_size}
           count={applicationsPage.count}
           totalPages={applicationsPage.total_pages}
-          loading={pageLoading}
+          loading={pageFetching}
           onPageChange={(nextPage) => {
             setSelectedIds([]);
             setPage(nextPage);

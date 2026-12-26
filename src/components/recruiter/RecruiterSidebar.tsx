@@ -32,7 +32,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { NotificationBell } from "@/components/notifications/NotificationBell";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { prefetchAdminView } from "@/lib/admin-cache";
 import { cn } from "@/lib/utils";
 
 interface RecruiterSidebarProps {
@@ -49,8 +51,10 @@ export function RecruiterSidebar({ onCloseMobile }: RecruiterSidebarProps) {
     anonymize,
     setAnonymize,
     jobs,
+    applications,
     workspaceTotals,
     openTasksCount,
+    loading,
     handleLogout,
     setIsCreateJobOpen,
   } = useRecruiter();
@@ -58,6 +62,8 @@ export function RecruiterSidebar({ onCloseMobile }: RecruiterSidebarProps) {
   const activeView = searchParams.get("view") || "dashboard";
   const isSuperAdmin = currentUser?.role === "superadmin";
   const isJobDetail = pathname.startsWith("/admin/jobs/");
+  const isBadgesLoading =
+    !isSuperAdmin && loading && jobs.length === 0 && applications.length === 0;
 
   const activeJobsCount = workspaceTotals.activeJobs || jobs.filter(
     (j) => j.status === "PUBLISHED" || (!j.status && j.status !== "CLOSED")
@@ -224,6 +230,8 @@ export function RecruiterSidebar({ onCloseMobile }: RecruiterSidebarProps) {
                 key={item.id}
                 type="button"
                 aria-current={item.isActive ? "page" : undefined}
+                onPointerEnter={() => prefetchAdminView(item.id, isSuperAdmin)}
+                onFocus={() => prefetchAdminView(item.id, isSuperAdmin)}
                 onClick={() => handleNavClick(item.href)}
                 className={cn(
                   "w-full justify-between px-3 text-sm font-semibold",
@@ -244,15 +252,19 @@ export function RecruiterSidebar({ onCloseMobile }: RecruiterSidebarProps) {
                 </span>
 
                 {item.badge !== null ? (
-                  <Badge
-                    variant={item.isActive ? "secondary" : "outline"}
-                    className={cn(
-                      "shrink-0 px-2 py-0.5 tabular-nums",
-                      !item.isActive && "border-border/80 bg-card/70 text-muted-foreground"
-                    )}
-                  >
-                    {item.badge}
-                  </Badge>
+                  isBadgesLoading ? (
+                    <Skeleton className="h-5 w-7 shrink-0 rounded-full" />
+                  ) : (
+                    <Badge
+                      variant={item.isActive ? "secondary" : "outline"}
+                      className={cn(
+                        "shrink-0 px-2 py-0.5 tabular-nums",
+                        !item.isActive && "border-border/80 bg-card/70 text-muted-foreground"
+                      )}
+                    >
+                      {item.badge}
+                    </Badge>
+                  )
                 ) : null}
               </Button>
             );
@@ -351,6 +363,7 @@ export function RecruiterSidebar({ onCloseMobile }: RecruiterSidebarProps) {
             <DropdownMenuSeparator />
 
             <DropdownMenuItem
+              onPointerEnter={() => prefetchAdminView("account", isSuperAdmin)}
               onSelect={() => handleNavClick("/admin?view=account")}
               className="cursor-pointer rounded-xl font-medium"
             >

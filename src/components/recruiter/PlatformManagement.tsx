@@ -8,7 +8,14 @@ import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { PlatformManagementSkeleton } from "@/components/recruiter/AdminSkeletons";
 import { fetchApi } from "@/lib/api";
+import {
+  fetchPlatformDirectoryBundle,
+  isPlatformDirectoryFresh,
+  peekPlatformDirectory,
+  setPlatformDirectoryCache,
+} from "@/lib/admin-cache";
 
 type Company = {
   id: number;
@@ -24,16 +31,20 @@ type StaffInvitationRow = { id: number; email: string; state: string; expires_at
 type Form = "company-new" | "company-edit" | "staff-new" | Staff;
 
 export function PlatformManagement() {
-  const [companies, setCompanies] = useState<Company[] | null>(null);
+  const initialBundle = peekPlatformDirectory();
+  const [companies, setCompanies] = useState<Company[] | null>(
+    () => (initialBundle?.companies as Company[] | undefined) ?? null
+  );
   const [selection, setSelection] = useState<number | "unassigned" | null>(null);
-  const [staffByKey, setStaffByKey] = useState<Record<string, Staff[]>>({});
+  const [staffByKey, setStaffByKey] = useState<Record<string, Staff[]>>(
+    () => (initialBundle?.staffByKey as Record<string, Staff[]> | undefined) ?? {}
+  );
   const [invitationsByKey, setInvitationsByKey] = useState<Record<number, StaffInvitationRow[]>>({});
   const [form, setForm] = useState<Form | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [revision, setRevision] = useState(0);
-  const [staffError, setStaffError] = useState<{ key: number | "unassigned"; text: string } | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const rosterHeading = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
@@ -56,43 +67,61 @@ export function PlatformManagement() {
     }
   }, [form]);
 
+  // Fetch companies and all recruiters in parallel (eliminates companies -> staff waterfall)
   useEffect(() => {
-    const controller = new AbortController();
-    fetchApi<Company[]>("/platform/companies/", { signal: controller.signal })
-      .then(setCompanies)
-      .catch((err: Error) => { if (!controller.signal.aborted) setError(err.message); });
-    return () => controller.abort();
+    let active = true;
+    const force = revision > 0;
+    if (!force && isPlatformDirectoryFresh()) {
+      return;
+    }
+    void fetchPlatformDirectoryBundle(force)
+      .then((bundle) => {
+        if (!active) return;
+        setCompanies(bundle.companies as Company[]);
+        setStaffByKey(bundle.staffByKey as Record<string, Staff[]>);
+        setError("");
+      })
+      .catch((err: Error) => {
+        if (active) setError(err.message);
+      });
+    return () => {
+      active = false;
+    };
   }, [revision]);
 
   const companiesLoaded = companies !== null;
   useEffect(() => {
-    if (!companiesLoaded) return;
+    if (!companiesLoaded || typeof key !== "number") return;
+    if (revision === 0 && Object.prototype.hasOwnProperty.call(invitationsByKey, key)) {
+      return;
+    }
     const controller = new AbortController();
-    fetchApi<Staff[]>(`/platform/staff/?company=${key}`, { signal: controller.signal })
+    fetchApi<StaffInvitationRow[]>(`/platform/staff/invitations/?company=${key}`, {
+      signal: controller.signal,
+    })
       .then((rows) => {
         if (!controller.signal.aborted) {
-          setStaffByKey((prev) => ({ ...prev, [String(key)]: rows }));
-          setStaffError(null);
+          setInvitationsByKey((prev) => ({ ...prev, [key]: rows }));
         }
       })
-      .catch((err: Error) => {
-        if (!controller.signal.aborted) setStaffError({ key, text: err.message });
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setInvitationsByKey((prev) => ({ ...prev, [key]: [] }));
+        }
       });
-    if (typeof key === "number") {
-      fetchApi<StaffInvitationRow[]>(`/platform/staff/invitations/?company=${key}`, { signal: controller.signal })
-        .then((rows) => {
-          if (!controller.signal.aborted) {
-            setInvitationsByKey((prev) => ({ ...prev, [key]: rows }));
-          }
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) {
-            setInvitationsByKey((prev) => ({ ...prev, [key]: [] }));
-          }
-        });
-    }
     return () => controller.abort();
-  }, [companiesLoaded, key, revision]);
+  }, [companiesLoaded, invitationsByKey, key, revision]);
+
+  // Sync local mutations back to the shared platform cache so revisiting the tab stays fresh
+  useEffect(() => {
+    if (companies !== null) {
+      setPlatformDirectoryCache({
+        companies,
+        staffByKey,
+        fetchedAt: Date.now(),
+      });
+    }
+  }, [companies, staffByKey]);
 
   function openForm(value: Form | null, trigger?: HTMLButtonElement) {
     returnFocus.current = trigger ?? null;
@@ -276,6 +305,10 @@ export function PlatformManagement() {
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!companies && !error) {
+    return <PlatformManagementSkeleton />;
   }
 
   return (
@@ -465,11 +498,7 @@ export function PlatformManagement() {
               </header>
               <div className="overflow-hidden rounded-xl border border-border bg-card">
                 <h3 className="border-b border-border bg-muted/50 px-4 py-3 text-sm font-semibold">Recruiter accounts</h3>
-                {staffError?.key === key ? (
-                  <div role="alert" className="p-4 text-sm text-red-700">
-                    {staffError.text} <Button variant="outline" size="sm" onClick={() => setRevision((value) => value + 1)}>Retry</Button>
-                  </div>
-                ) : staff === null ? (
+                {staff === null ? (
                   <p role="status" className="p-4 text-sm text-muted-foreground">Loading staff…</p>
                 ) : staff.length === 0 ? (
                   <p className="p-4 text-sm text-muted-foreground">{company ? "This company has no recruiter accounts yet." : "All recruiters are assigned to a company."}</p>

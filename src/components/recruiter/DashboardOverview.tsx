@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -15,9 +15,11 @@ import {
   UsersRound,
 } from "lucide-react";
 import { useRecruiter } from "@/context/RecruiterContext";
+import { isRecruiterAnalyticsFresh } from "@/lib/admin-cache";
 import { fetchApi } from "@/lib/api";
-import { Application, RecruiterAnalytics } from "@/types/application";
+import { Application } from "@/types/application";
 import { Job } from "@/types/job";
+import { DashboardSkeleton } from "@/components/recruiter/AdminSkeletons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/feedback";
@@ -66,25 +68,20 @@ export function DashboardOverview({
   onSelectApplication,
 }: DashboardOverviewProps) {
   const router = useRouter();
-  const { setIsCreateJobOpen, onApplicationUpdated } = useRecruiter();
-  const [analytics, setAnalytics] = useState<RecruiterAnalytics | null>(null);
+  const {
+    analytics,
+    refreshAnalytics,
+    loading,
+    setIsCreateJobOpen,
+    onApplicationUpdated,
+  } = useRecruiter();
   const [reprocessingId, setReprocessingId] = useState<number | null>(null);
 
-  const loadAnalytics = useCallback(async () => {
-    try {
-      const data = await fetchApi<RecruiterAnalytics>("/applications/analytics/");
-      setAnalytics(data);
-    } catch {
-      // Non-blocking enrichment
-    }
-  }, []);
-
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadAnalytics();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [loadAnalytics, applications.length]);
+    if (!loading && !isRecruiterAnalyticsFresh()) {
+      void refreshAnalytics();
+    }
+  }, [loading, refreshAnalytics]);
 
   const activeJobs = jobs.filter(
     (job) => job.status === "PUBLISHED" || (!job.status && job.status !== "CLOSED")
@@ -124,6 +121,10 @@ export function DashboardOverview({
     return map;
   }, [applications]);
 
+  if (loading && !analytics && jobs.length === 0 && applications.length === 0) {
+    return <DashboardSkeleton />;
+  }
+
   const attention = analytics?.needs_attention;
   const hasAttentionItems = Boolean(
     attention &&
@@ -141,7 +142,7 @@ export function DashboardOverview({
       });
       onApplicationUpdated(updated);
       toast.success("Resume re-queued for analysis");
-      void loadAnalytics();
+      void refreshAnalytics();
     } catch {
       toast.error("Could not retry resume analysis");
     } finally {

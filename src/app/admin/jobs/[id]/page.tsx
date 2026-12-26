@@ -3,9 +3,9 @@
 import { Button } from "@/components/ui/button";
 import React, { useEffect, useMemo, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { Loader2 } from "lucide-react";
 import { useRecruiter } from "@/context/RecruiterContext";
 import { JobProfileView } from "@/components/recruiter/JobProfileView";
+import { JobDetailSkeleton } from "@/components/recruiter/AdminSkeletons";
 import { fetchApi } from "@/lib/api";
 import { Job } from "@/types/job";
 import { Application } from "@/types/application";
@@ -21,17 +21,17 @@ export default function JobDetailPage() {
   const {
     jobs,
     anonymize,
-    loading,
     onJobUpdated,
     onJobArchived,
     onApplicationUpdated,
   } = useRecruiter();
   const [fetchedJob, setFetchedJob] = useState<Job | null>(null);
-  const [detailLoading, setDetailLoading] = useState(true);
+  const [loadedJobId, setLoadedJobId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const {
     data: applicationsPage,
     loading: applicationsLoading,
+    isFetching: applicationsFetching,
     error: applicationsError,
     refresh: refreshApplications,
   } = usePaginatedApi<Application>(
@@ -39,30 +39,37 @@ export default function JobDetailPage() {
   );
 
   const currentJob = useMemo(() => {
-    return fetchedJob || jobs.find((j) => String(j.id) === String(jobId));
+    const matchedFetched = fetchedJob && String(fetchedJob.id) === String(jobId) ? fetchedJob : null;
+    return matchedFetched || jobs.find((j) => String(j.id) === String(jobId));
   }, [fetchedJob, jobs, jobId]);
 
-  useEffect(() => {
-    if (!jobId || fetchedJob) return;
-    void fetchApi<Job>(`/jobs/${jobId}/`).then(setFetchedJob).catch(() => null).finally(() => setDetailLoading(false));
-  }, [fetchedJob, jobId]);
+  const detailLoading = Boolean(jobId) && loadedJobId !== jobId;
 
-  if ((loading || detailLoading) && !currentJob) {
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[50vh] gap-3" role="status" aria-live="polite">
-        <Loader2 className="h-6 w-6 animate-spin text-primary motion-reduce:animate-none" aria-hidden="true" />
-        <span className="text-sm text-slate-500 ">
-          Loading job #{jobId}...
-        </span>
-      </div>
-    );
+  useEffect(() => {
+    if (!jobId) return;
+    let active = true;
+    void fetchApi<Job>(`/jobs/${jobId}/`)
+      .then((job) => {
+        if (active) setFetchedJob(job);
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (active) setLoadedJobId(jobId);
+      });
+    return () => {
+      active = false;
+    };
+  }, [jobId]);
+
+  if (detailLoading && !currentJob) {
+    return <JobDetailSkeleton />;
   }
 
   if (!currentJob) {
     return (
-      <div className="p-12 text-center rounded-2xl border border-dashed border-slate-200 bg-white space-y-3 my-8">
-        <h2 className="text-base font-bold text-slate-900">Job not found</h2>
-        <p className="text-sm text-slate-500 max-w-sm mx-auto">
+      <div className="my-8 space-y-3 rounded-2xl border border-dashed border-border bg-card p-12 text-center">
+        <h2 className="text-base font-bold text-foreground">Job not found</h2>
+        <p className="mx-auto max-w-sm text-sm text-muted-foreground">
           Job #{jobId} may have been removed or could not be loaded. Return to the job list and try again.
         </p>
         <Button
@@ -82,6 +89,8 @@ export default function JobDetailPage() {
       <JobProfileView
         job={currentJob}
         applications={applicationsPage?.results ?? []}
+        applicationsLoading={applicationsLoading && !applicationsPage}
+        applicationsFetching={applicationsFetching}
         anonymize={anonymize}
         onBack={() => router.push("/admin?view=jobs")}
         onApplicationUpdated={onApplicationUpdated}
@@ -105,7 +114,7 @@ export default function JobDetailPage() {
           pageSize={applicationsPage.page_size}
           count={applicationsPage.count}
           totalPages={applicationsPage.total_pages}
-          loading={applicationsLoading}
+          loading={applicationsFetching}
           onPageChange={setPage}
         />
       ) : null}

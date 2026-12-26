@@ -1,13 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, Circle, Clock3, RefreshCw } from "lucide-react";
 import { useRecruiter } from "@/context/RecruiterContext";
 import { fetchApi, type PaginatedTasksResponse } from "@/lib/api";
+import { invalidatePaginatedCache, usePaginatedApi } from "@/hooks/use-paginated-api";
+import { cn } from "@/lib/utils";
 import { Application, GlobalRecruiterTask } from "@/types/application";
+import { TasksListSkeleton } from "./AdminSkeletons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ContextualLoading } from "@/components/ui/contextual-loading";
 import { EmptyState, ErrorState } from "@/components/ui/feedback";
 import { FilterTabs } from "@/components/ui/filter-tabs";
 import { IconButton } from "@/components/ui/icon-button";
@@ -55,11 +57,6 @@ function formatDue(value?: string | null) {
 
 export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
   const { applications, jobs, anonymize, adjustTaskCounts, mergeApplicationPatch } = useRecruiter();
-  const [tasks, setTasks] = useState<GlobalRecruiterTask[]>([]);
-  const [summary, setSummary] = useState({ open: 0, overdue: 0, due_today: 0 });
-  const [fetchedAtMs, setFetchedAtMs] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [statusTab, setStatusTab] = useState<TaskStatusFilter>("open");
   const [priorityFilter, setPriorityFilter] = useState("ALL");
   const [assigneeFilter, setAssigneeFilter] = useState("all");
@@ -67,7 +64,7 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [page, setPage] = useState(1);
-  const [pageData, setPageData] = useState<PaginatedTasksResponse<GlobalRecruiterTask> | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -77,39 +74,36 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  const fetchTasks = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams({ status: statusTab, assigned_to: assigneeFilter });
-      if (priorityFilter !== "ALL") params.set("priority", priorityFilter);
-      if (jobFilter !== "all") params.set("job_id", jobFilter);
-      if (debouncedQuery) params.set("q", debouncedQuery);
-      params.set("page", String(page));
-      params.set("page_size", "20");
-      const data = await fetchApi<PaginatedTasksResponse<GlobalRecruiterTask>>(`/applications/tasks/?${params.toString()}`);
-      setTasks(data.results || []);
-      setPageData(data);
-      setSummary(data.summary || { open: 0, overdue: 0, due_today: 0 });
-      setFetchedAtMs(Date.now());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load follow-up tasks.");
-    } finally {
-      setLoading(false);
-    }
+  const tasksEndpoint = useMemo(() => {
+    const params = new URLSearchParams({
+      status: statusTab,
+      assigned_to: assigneeFilter,
+    });
+    if (priorityFilter !== "ALL") params.set("priority", priorityFilter);
+    if (jobFilter !== "all") params.set("job_id", jobFilter);
+    if (debouncedQuery) params.set("q", debouncedQuery);
+    params.set("page", String(page));
+    params.set("page_size", "20");
+    return `/applications/tasks/?${params.toString()}`;
   }, [assigneeFilter, debouncedQuery, jobFilter, page, priorityFilter, statusTab]);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void fetchTasks();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [fetchTasks]);
+  const {
+    data: pageData,
+    loading,
+    isFetching,
+    error,
+    refresh: refreshTasks,
+    setData: setPageData,
+  } = usePaginatedApi<GlobalRecruiterTask, PaginatedTasksResponse<GlobalRecruiterTask>>(
+    tasksEndpoint
+  );
+
+  const tasks = useMemo(() => pageData?.results ?? [], [pageData]);
+  const summary = pageData?.summary ?? { open: 0, overdue: 0, due_today: 0 };
 
   const toggleTask = async (task: GlobalRecruiterTask) => {
     const nextComplete = !task.is_complete;
-    const prevTasks = tasks;
-    const prevSummary = summary;
+    const prevPageData = pageData;
     const { isOverdue, isDueToday } = classifyTaskDue(task.due_at);
 
     const openDelta = nextComplete ? -1 : 1;
@@ -117,25 +111,33 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
     const dueTodayDelta = isDueToday ? openDelta : 0;
 
     // Optimistic update for task row, summary counters, and sidebar badge
-    setTasks((prev) => {
-      const updatedList = prev.map((item) =>
+    setPageData((prev) => {
+      if (!prev) return prev;
+      const updatedList = prev.results.map((item) =>
         item.id === task.id
-          ? { ...item, is_complete: nextComplete, completed_at: nextComplete ? new Date().toISOString() : null }
+          ? {
+              ...item,
+              is_complete: nextComplete,
+              completed_at: nextComplete ? new Date().toISOString() : null,
+            }
           : item
       );
-      if (statusTab === "open" || statusTab === "overdue") {
-        return updatedList.filter((item) => !item.is_complete);
-      }
-      if (statusTab === "completed") {
-        return updatedList.filter((item) => item.is_complete);
-      }
-      return updatedList;
+      const nextResults =
+        statusTab === "open" || statusTab === "overdue"
+          ? updatedList.filter((item) => !item.is_complete)
+          : statusTab === "completed"
+            ? updatedList.filter((item) => item.is_complete)
+            : updatedList;
+      return {
+        ...prev,
+        results: nextResults,
+        summary: {
+          open: Math.max(0, (prev.summary?.open ?? 0) + openDelta),
+          overdue: Math.max(0, (prev.summary?.overdue ?? 0) + overdueDelta),
+          due_today: Math.max(0, (prev.summary?.due_today ?? 0) + dueTodayDelta),
+        },
+      };
     });
-    setSummary((prev) => ({
-      open: Math.max(0, prev.open + openDelta),
-      overdue: Math.max(0, prev.overdue + overdueDelta),
-      due_today: Math.max(0, prev.due_today + dueTodayDelta),
-    }));
     adjustTaskCounts(openDelta, overdueDelta);
     const linkedApp = applications.find((a) => a.id === task.application);
     if (linkedApp) {
@@ -150,9 +152,9 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
         `/applications/${task.application}/tasks/${task.id}/`,
         { method: "PATCH", body: JSON.stringify({ is_complete: nextComplete }) }
       );
+      invalidatePaginatedCache("/applications/tasks/");
     } catch (err) {
-      setTasks(prevTasks);
-      setSummary(prevSummary);
+      setPageData(prevPageData);
       adjustTaskCounts(-openDelta, -overdueDelta);
       if (linkedApp) {
         mergeApplicationPatch(linkedApp.id, {
@@ -188,8 +190,6 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
     setPage(1);
   };
 
-  const nowMs = fetchedAtMs;
-
   return (
     <div className="space-y-6">
       <PageHeader className="border-b border-border pb-6">
@@ -200,8 +200,16 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
           </PageHeaderDescription>
         </div>
         <PageHeaderActions>
-          <Button type="button" variant="outline" onClick={() => void fetchTasks()} disabled={loading}>
-            <RefreshCw className={loading ? "animate-spin" : ""} aria-hidden="true" />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setNowMs(Date.now());
+              void refreshTasks(true);
+            }}
+            disabled={isFetching}
+          >
+            <RefreshCw className={isFetching ? "animate-spin" : ""} aria-hidden="true" />
             Refresh
           </Button>
         </PageHeaderActions>
@@ -283,10 +291,10 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
         onClearFilters={clearFilters}
       />
 
-      {loading ? (
-        <ContextualLoading label="Loading recruiter tasks" />
-      ) : error ? (
-        <ErrorState title="Could not load tasks" description={error} onAction={() => void fetchTasks()} />
+      {loading && !pageData ? (
+        <TasksListSkeleton />
+      ) : error && !pageData ? (
+        <ErrorState title="Could not load tasks" description={error} onAction={() => void refreshTasks(true)} />
       ) : filteredTasks.length === 0 ? (
         <EmptyState
           title={hasFilters ? "No tasks match these filters" : "No tasks in this queue"}
@@ -300,7 +308,13 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
           className="rounded-2xl border border-dashed border-border bg-muted/30"
         />
       ) : (
-        <section aria-label="Task list" className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card shadow-xs">
+        <section
+          aria-label="Task list"
+          className={cn(
+            "divide-y divide-border overflow-hidden rounded-2xl border border-border bg-card shadow-xs transition-opacity duration-150",
+            isFetching && "opacity-60"
+          )}
+        >
           {filteredTasks.map((task) => {
             const isOverdue = !task.is_complete && Boolean(task.due_at && new Date(task.due_at).getTime() < nowMs);
             const linkedApp = applications.find((a) => a.id === task.application);
@@ -388,7 +402,7 @@ export function TasksHubView({ onSelectApplication }: TasksHubViewProps) {
           pageSize={pageData.page_size}
           count={pageData.count}
           totalPages={pageData.total_pages}
-          loading={loading}
+          loading={isFetching}
           onPageChange={setPage}
         />
       ) : null}

@@ -198,6 +198,14 @@ const resumeDetailCache = new Map<number, Resume>();
 const resumeDetailInFlight = new Map<number, Promise<Resume>>();
 let communicationTemplatesCache: CommunicationTemplate[] | null = null;
 let communicationTemplatesInFlight: Promise<CommunicationTemplate[]> | null = null;
+const sessionCacheClearListeners = new Set<() => void>();
+
+export function registerSessionCacheClearListener(listener: () => void): () => void {
+  sessionCacheClearListeners.add(listener);
+  return () => {
+    sessionCacheClearListeners.delete(listener);
+  };
+}
 
 export function clearResumeBlobCache() {
   resumeBlobCache.clear();
@@ -207,6 +215,17 @@ export function clearResumeBlobCache() {
   communicationTemplatesCache = null;
   communicationTemplatesInFlight = null;
   clearAuthTokenCache();
+  sessionCacheClearListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // Ignore individual listener cleanup errors
+    }
+  });
+}
+
+export function peekCommunicationTemplatesCache(): CommunicationTemplate[] | null {
+  return communicationTemplatesCache;
 }
 
 export function invalidateCommunicationTemplatesCache() {

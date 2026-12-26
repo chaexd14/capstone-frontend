@@ -17,20 +17,36 @@ import {
   RejectionReason,
   TeamMember,
 } from "@/types/application";
-import { ApiError, clearResumeBlobCache, fetchApi, type PaginatedResponse } from "@/lib/api";
+import {
+  ApiError,
+  clearResumeBlobCache,
+  fetchApi,
+  type PaginatedResponse,
+  type PaginatedTasksResponse,
+} from "@/lib/api";
+import {
+  DEFAULT_APPLICATIONS_ENDPOINT,
+  DEFAULT_JOBS_ENDPOINT,
+  DEFAULT_TASKS_ENDPOINT,
+  fetchRecruiterAnalyticsCached,
+  invalidateRecruiterAnalytics,
+  peekRecruiterAnalytics,
+} from "@/lib/admin-cache";
+import {
+  invalidatePaginatedCache,
+  seedPaginatedCache,
+} from "@/hooks/use-paginated-api";
 import { createClient } from "@/lib/supabase/client";
 import { removeChannelSafely, subscribeToChannelSafely } from "@/lib/supabase/realtime";
+import {
+  buildRecruiterUserInfo,
+  type AuthMeResponse,
+  type RecruiterUserInfo,
+} from "@/lib/user-identity";
 import type { AccountIdentity } from "@/types/account";
+import type { GlobalRecruiterTask, RecruiterAnalytics } from "@/types/application";
 
-export interface RecruiterUserInfo {
-  id: string;
-  email?: string;
-  firstName?: string;
-  lastName?: string;
-  name: string;
-  role: string;
-  company?: string;
-}
+export type { RecruiterUserInfo };
 
 export interface CompactApplicationPatch {
   id: number;
@@ -49,42 +65,6 @@ export interface StatusUpdateOptions {
 
 export type JobLifecycleAction = "close" | "reopen" | "archive" | "delete-draft";
 
-const UUID_LIKE_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function cleanNameValue(value: unknown, opaqueIds: Array<string | undefined>): string {
-  if (typeof value !== "string") return "";
-  const trimmed = value.trim();
-  if (!trimmed || UUID_LIKE_PATTERN.test(trimmed)) return "";
-  if (opaqueIds.some((id) => id && id.trim().toLowerCase() === trimmed.toLowerCase())) {
-    return "";
-  }
-  return trimmed;
-}
-
-function splitFullName(fullName: string): { firstName: string; lastName: string } {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return { firstName: "", lastName: "" };
-  if (parts.length === 1) return { firstName: parts[0], lastName: "" };
-  return { firstName: parts[0], lastName: parts.slice(1).join(" ") };
-}
-
-function nameFromEmail(email?: string): { firstName: string; lastName: string } {
-  if (!email) return { firstName: "", lastName: "" };
-  const local = email.split("@")[0]?.trim() || "";
-  if (!local || UUID_LIKE_PATTERN.test(local)) return { firstName: "", lastName: "" };
-  const tokens = local
-    .split(/[._-]+/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0 && !/^\d+$/.test(part));
-  if (tokens.length === 0) return { firstName: "", lastName: "" };
-  const formatted = tokens.map(
-    (part) => part.charAt(0).toUpperCase() + part.slice(1)
-  );
-  if (formatted.length === 1) return { firstName: formatted[0], lastName: "" };
-  return { firstName: formatted[0], lastName: formatted.slice(1).join(" ") };
-}
-
 interface RecruiterContextValue {
   currentUser: RecruiterUserInfo | null;
   authChecked: boolean;
@@ -92,6 +72,8 @@ interface RecruiterContextValue {
   setAnonymize: (val: boolean) => void;
   jobs: Job[];
   applications: Application[];
+  analytics: RecruiterAnalytics | null;
+  refreshAnalytics: () => Promise<void>;
   workspaceTotals: {
     activeJobs: number;
     applications: number;
@@ -133,15 +115,24 @@ interface RecruiterContextValue {
 
 const RecruiterContext = createContext<RecruiterContextValue | undefined>(undefined);
 
-export function RecruiterProvider({ children }: { children: React.ReactNode }) {
+export function RecruiterProvider({
+  children,
+  initialUser = null,
+}: {
+  children: React.ReactNode;
+  initialUser?: RecruiterUserInfo | null;
+}) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
 
-  const [currentUser, setCurrentUser] = useState<RecruiterUserInfo | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const [currentUser, setCurrentUser] = useState<RecruiterUserInfo | null>(initialUser);
+  const [authChecked, setAuthChecked] = useState<boolean>(Boolean(initialUser));
   const [anonymize, setAnonymize] = useState<boolean>(true);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
+  const [analytics, setAnalytics] = useState<RecruiterAnalytics | null>(() =>
+    peekRecruiterAnalytics()
+  );
   const [workspaceTotals, setWorkspaceTotals] = useState({
     activeJobs: 0,
     applications: 0,
@@ -150,8 +141,10 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [openTasksCount, setOpenTasksCount] = useState(0);
   const [overdueTasksCount, setOverdueTasksCount] = useState(0);
-  const [backendOnline, setBackendOnline] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [backendOnline, setBackendOnline] = useState<boolean>(Boolean(initialUser));
+  const [loading, setLoading] = useState<boolean>(
+    () => initialUser?.role !== "superadmin"
+  );
   const [isCreateJobOpen, setIsCreateJobOpen] = useState(false);
   const [pendingApplicationIds, setPendingApplicationIds] = useState<Set<number>>(new Set());
 
@@ -183,35 +176,43 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
     } catch {}
   }, []);
 
-  // Check Supabase session on mount and verify authoritative role with backend
+  // React to client sign-out events and run fallback client verification only when
+  // server-side auth bootstrap was unavailable.
   useEffect(() => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        loadAbortRef.current?.abort();
+        clearRecruiterStorage();
+        setCurrentUser(null);
+        setJobs([]);
+        setApplications([]);
+        setAnalytics(null);
+        router.replace("/recruiter/login");
+      }
+    });
+
+    if (initialUser) {
+      return () => {
+        subscription.unsubscribe();
+      };
+    }
+
     const checkAuth = async () => {
       try {
         const {
-          data: { user },
-        } = await supabase.auth.getUser();
+          data: { session },
+        } = await supabase.auth.getSession();
 
-        if (!user) {
+        if (!session?.user || !session.access_token) {
           clearRecruiterStorage();
           router.replace("/recruiter/login?next=/admin");
           return;
         }
 
-        // Authoritatively verify role with Django backend
-        const meData = await fetchApi<{
-          user: {
-            role: string;
-            email?: string;
-            first_name?: string;
-            last_name?: string;
-            name?: string;
-            username?: string;
-            supabase_id?: string;
-            company_id?: number | null;
-            company_name?: string | null;
-          };
-        }>("/auth/me/");
-
+        // Authoritatively verify JWT + role with Django backend
+        const meData = await fetchApi<AuthMeResponse>("/auth/me/");
         const verifiedRole = meData?.user?.role?.toLowerCase();
 
         // Fail-closed authorization boundary: only authorized recruiters or superadmins allowed
@@ -221,57 +222,8 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        const resolvedEmail = meData?.user?.email || user.email;
-        const opaqueIds = [user.id, meData?.user?.username, meData?.user?.supabase_id];
-        const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
-
-        const backendFirst = cleanNameValue(meData?.user?.first_name, opaqueIds);
-        const backendLast = cleanNameValue(meData?.user?.last_name, opaqueIds);
-        const metaFirst = cleanNameValue(meta.first_name, opaqueIds);
-        const metaLast = cleanNameValue(meta.last_name, opaqueIds);
-        const rawFullName =
-          cleanNameValue(meData?.user?.name, opaqueIds) ||
-          cleanNameValue(meta.full_name, opaqueIds) ||
-          cleanNameValue(meta.name, opaqueIds);
-
-        let firstName = backendFirst;
-        let lastName = backendLast;
-
-        if (!firstName && !lastName) {
-          firstName = metaFirst;
-          lastName = metaLast;
-        }
-        if (!firstName && !lastName && rawFullName) {
-          ({ firstName, lastName } = splitFullName(rawFullName));
-        }
-        if (!firstName && !lastName) {
-          ({ firstName, lastName } = nameFromEmail(resolvedEmail));
-        }
-        if (!firstName && !lastName) {
-          if (verifiedRole === "superadmin") {
-            firstName = "Platform";
-            lastName = "Admin";
-          } else {
-            firstName = "Recruiter";
-            lastName = "";
-          }
-        }
-
-        const resolvedFullName = [firstName, lastName].filter(Boolean).join(" ");
-
         clearRecruiterStorage();
-        setCurrentUser({
-          id: user.id,
-          email: resolvedEmail,
-          firstName,
-          lastName,
-          name: resolvedFullName,
-          role: verifiedRole,
-          company:
-            cleanNameValue(meData?.user?.company_name, opaqueIds) ||
-            cleanNameValue(meta.company, opaqueIds) ||
-            "TalentMatch Recruiting",
-        });
+        setCurrentUser(buildRecruiterUserInfo(session.user, meData.user, verifiedRole));
       } catch (err) {
         console.error("Auth check failed:", err);
         clearRecruiterStorage();
@@ -284,10 +236,24 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
       }
     };
     void checkAuth();
-  }, [router, supabase, clearRecruiterStorage]);
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [initialUser, router, supabase, clearRecruiterStorage]);
 
   const isPlatformAdmin = currentUser?.role === "superadmin";
   const currentUserId = currentUser?.id ?? null;
+
+  const refreshAnalytics = useCallback(async () => {
+    if (isPlatformAdmin) return;
+    try {
+      const data = await fetchRecruiterAnalyticsCached(true);
+      setAnalytics(data);
+    } catch {
+      // Non-blocking enrichment
+    }
+  }, [isPlatformAdmin]);
 
   const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -298,21 +264,24 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
 
     try {
       if (isPlatformAdmin) {
-        await fetchApi("/auth/me/", { signal: controller.signal });
-        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+        // Super admin access was already verified via `/auth/me/`; avoid redundant re-fetch
         setBackendOnline(true);
         setLoading(false);
         lastLoadCompletedAtRef.current = Date.now();
         return;
       }
 
-      const [jobsData, appsData, tasksSummary] = await Promise.all([
-        fetchApi<PaginatedResponse<Job>>("/jobs/?page=1&page_size=20", { signal: controller.signal }),
-        fetchApi<PaginatedResponse<Application>>("/applications/?page=1&page_size=20", { signal: controller.signal }),
-        fetchApi<{ summary: { open: number; overdue: number } }>(
-          "/applications/tasks/?status=open",
-          { signal: controller.signal }
-        ).catch(() => null),
+      const [jobsData, appsData, tasksData, analyticsData] = await Promise.all([
+        fetchApi<PaginatedResponse<Job>>(DEFAULT_JOBS_ENDPOINT, {
+          signal: controller.signal,
+        }),
+        fetchApi<PaginatedResponse<Application>>(DEFAULT_APPLICATIONS_ENDPOINT, {
+          signal: controller.signal,
+        }),
+        fetchApi<PaginatedTasksResponse<GlobalRecruiterTask>>(DEFAULT_TASKS_ENDPOINT, {
+          signal: controller.signal,
+        }).catch(() => null),
+        fetchRecruiterAnalyticsCached(false).catch(() => null),
       ]);
 
       // Discard stale poll responses if a newer load started or a local optimistic mutation occurred mid-flight
@@ -322,6 +291,16 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
         startEpoch !== mutationEpochRef.current
       ) {
         return;
+      }
+
+      // Seed the shared paginated SWR cache so switching to Jobs, Applicants, or Tasks is instant
+      seedPaginatedCache(DEFAULT_JOBS_ENDPOINT, jobsData);
+      seedPaginatedCache(DEFAULT_APPLICATIONS_ENDPOINT, appsData);
+      if (tasksData) {
+        seedPaginatedCache(DEFAULT_TASKS_ENDPOINT, tasksData);
+      }
+      if (analyticsData) {
+        setAnalytics(analyticsData);
       }
 
       setJobs(jobsData.results);
@@ -337,11 +316,13 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
           0
         ),
       });
-      if (tasksSummary?.summary) {
-        setOpenTasksCount(tasksSummary.summary.open);
-        setOverdueTasksCount(tasksSummary.summary.overdue);
+      if (tasksData?.summary) {
+        setOpenTasksCount(tasksData.summary.open);
+        setOverdueTasksCount(tasksData.summary.overdue);
       } else {
-        setOpenTasksCount(appsData.results.reduce((sum, app) => sum + (app.open_task_count || 0), 0));
+        setOpenTasksCount(
+          appsData.results.reduce((sum, app) => sum + (app.open_task_count || 0), 0)
+        );
       }
       setBackendOnline(true);
       setLoading(false);
@@ -356,6 +337,7 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
       if (err instanceof ApiError && err.status === 401) {
         setJobs([]);
         setApplications([]);
+        setAnalytics(null);
         setCurrentUser(null);
         teamLoadedForUserRef.current = null;
         clearRecruiterStorage();
@@ -381,16 +363,17 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
   }, [currentUserId]);
 
   useEffect(() => {
-    if (!currentUser) return;
-    const timer = setTimeout(() => {
-      void loadData();
-    }, 0);
+    if (!currentUser || isPlatformAdmin) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (active) void loadData();
+    });
 
     return () => {
-      clearTimeout(timer);
+      active = false;
       loadAbortRef.current?.abort();
     };
-  }, [currentUser, loadData]);
+  }, [currentUser, isPlatformAdmin, loadData]);
 
   const handleLogout = useCallback(async () => {
     loadAbortRef.current?.abort();
@@ -430,11 +413,18 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
 
   const onJobCreated = useCallback((newJob: Job) => {
     mutationEpochRef.current += 1;
+    invalidatePaginatedCache("/jobs/");
+    invalidateRecruiterAnalytics();
     setJobs((prev) => [newJob, ...prev]);
+    if (newJob.status === "PUBLISHED") {
+      setWorkspaceTotals((prev) => ({ ...prev, activeJobs: prev.activeJobs + 1 }));
+    }
   }, []);
 
   const onJobUpdated = useCallback((updatedJob: Job) => {
     mutationEpochRef.current += 1;
+    invalidatePaginatedCache("/jobs/");
+    invalidateRecruiterAnalytics();
     setJobs((prev) => {
       const exists = prev.some((j) => j.id === updatedJob.id);
       return exists ? prev.map((j) => (j.id === updatedJob.id ? updatedJob : j)) : [updatedJob, ...prev];
@@ -443,12 +433,18 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
 
   const onJobArchived = useCallback((jobId: number) => {
     mutationEpochRef.current += 1;
+    invalidatePaginatedCache("/jobs/");
+    invalidatePaginatedCache("/archived-jobs/");
+    invalidatePaginatedCache("/applications/");
+    invalidateRecruiterAnalytics();
     setJobs((prev) => prev.filter((j) => j.id !== jobId));
     setApplications((prev) => prev.filter((a) => a.job !== jobId));
   }, []);
 
   const onApplicationUpdated = useCallback((updatedApp: Application) => {
     mutationEpochRef.current += 1;
+    invalidatePaginatedCache("/applications/");
+    invalidateRecruiterAnalytics();
     setApplications((prev) => {
       const exists = prev.some((app) => app.id === updatedApp.id);
       if (!exists) return [updatedApp, ...prev];
@@ -467,6 +463,8 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
 
   const mergeApplicationPatch = useCallback((appId: number, patch: Partial<Application>) => {
     mutationEpochRef.current += 1;
+    invalidatePaginatedCache("/applications/");
+    invalidateRecruiterAnalytics();
     setApplications((prev) =>
       prev.map((app) => {
         if (app.id !== appId) return app;
@@ -485,8 +483,9 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
   const reconcileApplicationCollection = useCallback(async () => {
     try {
       const data = await fetchApi<PaginatedResponse<Application>>(
-        "/applications/?page=1&page_size=20"
+        DEFAULT_APPLICATIONS_ENDPOINT
       );
+      seedPaginatedCache(DEFAULT_APPLICATIONS_ENDPOINT, data);
       setApplications(data.results);
       const statusCounts = data.facets?.status_counts ?? {};
       setWorkspaceTotals((current) => ({
@@ -575,6 +574,8 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
 
   const adjustTaskCounts = useCallback((openDelta: number, overdueDelta = 0) => {
     mutationEpochRef.current += 1;
+    invalidatePaginatedCache("/applications/tasks/");
+    invalidateRecruiterAnalytics();
     if (openDelta !== 0) {
       setOpenTasksCount((prev) => Math.max(0, prev + openDelta));
     }
@@ -658,6 +659,8 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
 
         if (applicationMutationChainsRef.current.get(app.id) === queuedRequest) {
           mutationEpochRef.current += 1;
+          invalidatePaginatedCache("/applications/");
+          invalidateRecruiterAnalytics();
           setApplications((prev) =>
             prev.map((item) => (item.id === app.id ? { ...item, ...reconciled } : item))
           );
@@ -752,6 +755,8 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
 
         const patchMap = new Map(patches.map((p) => [p.id, p]));
         mutationEpochRef.current += 1;
+        invalidatePaginatedCache("/applications/");
+        invalidateRecruiterAnalytics();
         setApplications((prev) =>
           prev.map((item) => {
             const p = patchMap.get(item.id);
@@ -815,22 +820,32 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
         if (action === "close") {
           const updated = await fetchApi<Job>(`/jobs/${job.id}/close/`, { method: "POST" });
           mutationEpochRef.current += 1;
+          invalidatePaginatedCache("/jobs/");
+          invalidateRecruiterAnalytics();
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
           return updated;
         }
         if (action === "reopen") {
           const updated = await fetchApi<Job>(`/jobs/${job.id}/reopen/`, { method: "POST" });
           mutationEpochRef.current += 1;
+          invalidatePaginatedCache("/jobs/");
+          invalidateRecruiterAnalytics();
           setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
           return updated;
         }
         if (action === "archive") {
           await fetchApi(`/jobs/${job.id}/archive/`, { method: "POST" });
           mutationEpochRef.current += 1;
+          invalidatePaginatedCache("/jobs/");
+          invalidatePaginatedCache("/archived-jobs/");
+          invalidatePaginatedCache("/applications/");
+          invalidateRecruiterAnalytics();
           return null;
         }
         await fetchApi(`/jobs/${job.id}/`, { method: "DELETE" });
         mutationEpochRef.current += 1;
+        invalidatePaginatedCache("/jobs/");
+        invalidateRecruiterAnalytics();
         return null;
       } catch (err) {
         mutationEpochRef.current += 1;
@@ -850,6 +865,8 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
       setAnonymize,
       jobs,
       applications,
+      analytics,
+      refreshAnalytics,
       workspaceTotals,
       teamMembers,
       openTasksCount,
@@ -879,6 +896,8 @@ export function RecruiterProvider({ children }: { children: React.ReactNode }) {
       anonymize,
       jobs,
       applications,
+      analytics,
+      refreshAnalytics,
       workspaceTotals,
       teamMembers,
       openTasksCount,

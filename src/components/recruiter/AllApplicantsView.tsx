@@ -45,9 +45,10 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { CollectionToolbar } from "@/components/ui/toolbar";
-import { ContextualLoading } from "@/components/ui/contextual-loading";
 import { ServerPagination } from "@/components/ui/server-pagination";
 import { usePaginatedApi } from "@/hooks/use-paginated-api";
+import { cn } from "@/lib/utils";
+import { TableRowsSkeleton } from "./AdminSkeletons";
 
 type DisplayMode = "cards" | "table";
 type SortOption = "newest" | "score_desc" | "score_asc" | "activity";
@@ -134,7 +135,12 @@ export function AllApplicantsView({ onSelectApplication }: AllApplicantsViewProp
     params.set("ordering", sortBy === "score_desc" ? "-match_result__match_score" : sortBy === "score_asc" ? "match_result__match_score" : sortBy === "activity" ? "-updated_at" : "-applied_at");
     return `/applications/?${params.toString()}`;
   }, [debouncedSearch, departmentFilter, jobFilter, page, sortBy, statusFilter]);
-  const { data: applicationsPage, loading: pageLoading, refresh: refreshApplications } = usePaginatedApi<Application>(applicationsEndpoint);
+  const {
+    data: applicationsPage,
+    loading: pageLoading,
+    isFetching: pageFetching,
+    refresh: refreshApplications,
+  } = usePaginatedApi<Application>(applicationsEndpoint);
   const applications = applicationsPage?.results ?? contextApplications;
 
   const jobDepartmentById = useMemo(() => {
@@ -508,7 +514,7 @@ export function AllApplicantsView({ onSelectApplication }: AllApplicantsViewProp
       />
 
       {pageLoading && !applicationsPage ? (
-        <ContextualLoading label="Loading applications" className="min-h-64" />
+        <TableRowsSkeleton rows={6} label="Loading applications" />
       ) : filteredApplications.length === 0 ? (
         <EmptyState
           title={hasFilters ? "No applications match these filters" : "No applications yet"}
@@ -528,7 +534,10 @@ export function AllApplicantsView({ onSelectApplication }: AllApplicantsViewProp
           <div className="md:hidden">{renderApplicationCards()}</div>
           <section
             aria-label="All applications table"
-            className="hidden overflow-hidden rounded-2xl border border-border bg-card shadow-xs md:block"
+            className={cn(
+              "hidden overflow-hidden rounded-2xl border border-border bg-card shadow-xs transition-opacity duration-150 md:block",
+              pageFetching && "opacity-60"
+            )}
           >
             <Table density="compact">
               <TableHeader>
@@ -644,7 +653,7 @@ export function AllApplicantsView({ onSelectApplication }: AllApplicantsViewProp
           pageSize={applicationsPage.page_size}
           count={applicationsPage.count}
           totalPages={applicationsPage.total_pages}
-          loading={pageLoading}
+          loading={pageFetching}
           onPageChange={(nextPage) => {
             setSelectedIds([]);
             setPage(nextPage);

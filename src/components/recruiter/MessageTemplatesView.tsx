@@ -14,8 +14,10 @@ import {
   fetchApi,
   fetchCommunicationTemplatesCached,
   invalidateCommunicationTemplatesCache,
+  peekCommunicationTemplatesCache,
 } from "@/lib/api";
 import { CommunicationTemplate, TemplateStage } from "@/types/application";
+import { TemplatesGridSkeleton } from "./AdminSkeletons";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -27,7 +29,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { ContextualLoading } from "@/components/ui/contextual-loading";
 import { EmptyState } from "@/components/ui/feedback";
 import { FilterTabs } from "@/components/ui/filter-tabs";
 import { IconButton } from "@/components/ui/icon-button";
@@ -56,8 +57,13 @@ const EMPTY_TEMPLATE_DRAFT: MessageTemplateDraft = {
 };
 
 export function MessageTemplatesView() {
-  const [templates, setTemplates] = useState<CommunicationTemplate[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCachedTemplates = peekCommunicationTemplatesCache();
+  const [templates, setTemplates] = useState<CommunicationTemplate[]>(
+    () => initialCachedTemplates ?? []
+  );
+  const [loading, setLoading] = useState<boolean>(
+    () => initialCachedTemplates === null
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [stageFilter, setStageFilter] = useState<string>("ALL");
 
@@ -75,23 +81,27 @@ export function MessageTemplatesView() {
   const [isResetOpen, setIsResetOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
 
-  const loadTemplates = async () => {
-    setLoading(true);
-    try {
-      const data = await fetchCommunicationTemplatesCached();
-      setTemplates(data);
-    } catch (err) {
-      toast.error("Failed to load message templates", {
-        description: err instanceof Error ? err.message : "Please check your network connection.",
-      });
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    const loadTimer = window.setTimeout(() => void loadTemplates(), 0);
-    return () => window.clearTimeout(loadTimer);
+    let active = true;
+    if (peekCommunicationTemplatesCache() !== null) {
+      return;
+    }
+    void fetchCommunicationTemplatesCached()
+      .then((data) => {
+        if (active) setTemplates(data);
+      })
+      .catch((err) => {
+        if (!active) return;
+        toast.error("Failed to load message templates", {
+          description: err instanceof Error ? err.message : "Please check your network connection.",
+        });
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const openCreateModal = () => {
@@ -273,7 +283,7 @@ export function MessageTemplatesView() {
 
       {/* Main Content Area */}
       {loading ? (
-        <ContextualLoading label="Loading message templates" />
+        <TemplatesGridSkeleton />
       ) : filteredTemplates.length === 0 ? (
         <EmptyState
           title={searchQuery || stageFilter !== "ALL" ? "No matching templates" : "No message templates yet"}

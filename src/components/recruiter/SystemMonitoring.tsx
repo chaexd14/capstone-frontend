@@ -3,9 +3,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Clock3, Database, HardDrive, RefreshCw, RotateCcw, Server, ShieldCheck } from "lucide-react";
 import { fetchApi } from "@/lib/api";
+import {
+  fetchMonitoringBundle,
+  isMonitoringFresh,
+  peekMonitoringCache,
+  setMonitoringCache,
+} from "@/lib/admin-cache";
+import { SystemMonitoringSkeleton } from "@/components/recruiter/AdminSkeletons";
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/feedback";
-import { ContextualLoading } from "@/components/ui/contextual-loading";
 import { MetricSummary } from "@/components/ui/metric-summary";
 import { PageHeader, PageHeaderActions, PageHeaderDescription, PageHeaderTitle } from "@/components/ui/page-header";
 import { SearchInput } from "@/components/ui/search-input";
@@ -126,45 +132,65 @@ type SecurityEventRow = {
 };
 
 export function SystemMonitoring() {
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [points, setPoints] = useState<Point[]>([]);
-  const [failedWork, setFailedWork] = useState<FailedWorkItem[]>([]);
-  const [securityEvents, setSecurityEvents] = useState<SecurityEventRow[]>([]);
+  const initialBundle = peekMonitoringCache("24h");
+  const [overview, setOverview] = useState<Overview | null>(
+    () => (initialBundle?.overview as Overview | undefined) ?? null
+  );
+  const [points, setPoints] = useState<Point[]>(
+    () => (initialBundle?.points as Point[] | undefined) ?? []
+  );
+  const [failedWork, setFailedWork] = useState<FailedWorkItem[]>(
+    () => (initialBundle?.failedWork as FailedWorkItem[] | undefined) ?? []
+  );
+  const [securityEvents, setSecurityEvents] = useState<SecurityEventRow[]>(
+    () => (initialBundle?.securityEvents as SecurityEventRow[] | undefined) ?? []
+  );
   const [eventFilter, setEventFilter] = useState("");
   const [retryingWorkId, setRetryingWorkId] = useState<number | null>(null);
   const [range, setRange] = useState<"24h" | "7d">("24h");
   const [error, setError] = useState("");
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshing, setRefreshing] = useState(() => !initialBundle);
 
   const eventFilterRef = useRef(eventFilter);
   useEffect(() => {
     eventFilterRef.current = eventFilter;
   }, [eventFilter]);
 
-  const load = useCallback(async (quiet = false) => {
-    if (!quiet) setRefreshing(true);
-    setError("");
-    try {
-      const hours = range === "7d" ? 168 : 24;
-      const filterNeedle = eventFilterRef.current.trim();
-      const [nextOverview, series, failedRes, eventsRes] = await Promise.all([
-        fetchApi<Overview>("/platform/monitoring/overview/"),
-        fetchApi<{ points: Point[] }>(`/platform/monitoring/timeseries/?range=${range}`),
-        fetchApi<{ items: FailedWorkItem[] }>("/platform/monitoring/failed-work/").catch(() => ({ items: [] })),
-        fetchApi<{ events: SecurityEventRow[] }>(
-          `/platform/monitoring/security-events/?hours=${hours}${filterNeedle ? `&action=${encodeURIComponent(filterNeedle)}` : ""}`
-        ).catch(() => ({ events: [] })),
-      ]);
-      setOverview(nextOverview);
-      setPoints(series.points);
-      setFailedWork(failedRes.items || []);
-      setSecurityEvents(eventsRes.events || []);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "System monitoring could not be loaded.");
-    } finally {
-      setRefreshing(false);
-    }
-  }, [range]);
+  const load = useCallback(
+    async (quiet = false, force = false) => {
+      const needle = eventFilterRef.current.trim();
+      const cached = !needle ? peekMonitoringCache(range) : null;
+      if (cached) {
+        setOverview(cached.overview as Overview);
+        setPoints(cached.points as Point[]);
+        setFailedWork(cached.failedWork as FailedWorkItem[]);
+        setSecurityEvents(cached.securityEvents as SecurityEventRow[]);
+        if (!force && isMonitoringFresh(range)) {
+          setRefreshing(false);
+          return;
+        }
+      }
+
+      if (!quiet) setRefreshing(true);
+      setError("");
+      try {
+        const bundle = await fetchMonitoringBundle(range, needle, force);
+        setOverview(bundle.overview as Overview);
+        setPoints(bundle.points as Point[]);
+        setFailedWork(bundle.failedWork as FailedWorkItem[]);
+        setSecurityEvents(bundle.securityEvents as SecurityEventRow[]);
+      } catch (loadError) {
+        setError(
+          loadError instanceof Error
+            ? loadError.message
+            : "System monitoring could not be loaded."
+        );
+      } finally {
+        setRefreshing(false);
+      }
+    },
+    [range]
+  );
 
   // Debounced security-events filter — fetches ONLY /security-events/ instead of all 4 monitoring endpoints
   const initialFilterMountRef = useRef(true);
@@ -197,15 +223,23 @@ export function SystemMonitoring() {
   const retryFailedWork = async (workId: number) => {
     const prevFailed = failedWork;
     const prevOverview = overview;
+    const nextFailed = failedWork.filter((item) => item.id !== workId);
+    const nextOverview = overview
+      ? { ...overview, queue: { ...overview.queue, failed: Math.max(0, overview.queue.failed - 1) } }
+      : overview;
     setRetryingWorkId(workId);
-    setFailedWork((prev) => prev.filter((item) => item.id !== workId));
-    setOverview((prev) =>
-      prev
-        ? { ...prev, queue: { ...prev.queue, failed: Math.max(0, prev.queue.failed - 1) } }
-        : prev
-    );
+    setFailedWork(nextFailed);
+    setOverview(nextOverview);
     try {
       await fetchApi(`/platform/monitoring/failed-work/${workId}/retry/`, { method: "POST" });
+      if (nextOverview) {
+        setMonitoringCache(range, {
+          overview: nextOverview,
+          points,
+          failedWork: nextFailed,
+          securityEvents,
+        });
+      }
       toast.success("Queued work item for retry");
     } catch (err) {
       setFailedWork(prevFailed);
@@ -219,18 +253,17 @@ export function SystemMonitoring() {
   };
 
   useEffect(() => {
-    const initialLoad = window.setTimeout(() => void load(), 0);
+    void load(Boolean(peekMonitoringCache(range)), false);
     const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") void load(true);
+      if (document.visibilityState === "visible") void load(true, true);
     }, 60_000);
     return () => {
-      window.clearTimeout(initialLoad);
       window.clearInterval(interval);
     };
-  }, [load]);
+  }, [load, range]);
 
-  if (!overview && refreshing) return <ContextualLoading label="Loading system monitoring" />;
-  if (!overview && error) return <ErrorState title="System monitoring is unavailable" description={error} onAction={() => void load()} />;
+  if (!overview && refreshing) return <SystemMonitoringSkeleton />;
+  if (!overview && error) return <ErrorState title="System monitoring is unavailable" description={error} onAction={() => void load(false, true)} />;
   if (!overview) return null;
 
   return (
@@ -242,7 +275,7 @@ export function SystemMonitoring() {
         </div>
         <PageHeaderActions>
           <StatusBadge status={statusTone(overview.overall_status)} dot>{statusCopy[overview.overall_status]}</StatusBadge>
-          <Button variant="outline" onClick={() => void load()} disabled={refreshing}>
+          <Button variant="outline" onClick={() => void load(false, true)} disabled={refreshing}>
             <RefreshCw className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
             {refreshing ? "Refreshing" : "Refresh"}
           </Button>

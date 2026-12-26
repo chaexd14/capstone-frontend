@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -16,10 +16,11 @@ import {
   UsersRound,
 } from "lucide-react";
 import { Job, ArchivedJob } from "@/types/job";
-import { fetchApi, type PaginatedResponse } from "@/lib/api";
+import { fetchApi } from "@/lib/api";
 import { useRecruiter } from "@/context/RecruiterContext";
 import { ConfirmJobActionModal, JobActionType } from "./ConfirmJobActionModal";
 import { CreateJobModal } from "./CreateJobModal";
+import { TableRowsSkeleton } from "./AdminSkeletons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,7 +31,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { ContextualLoading } from "@/components/ui/contextual-loading";
 import {
   Dialog,
   DialogContent,
@@ -70,7 +70,8 @@ import {
 import { CollectionToolbar, type ViewMode } from "@/components/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ServerPagination } from "@/components/ui/server-pagination";
-import { usePaginatedApi } from "@/hooks/use-paginated-api";
+import { invalidatePaginatedCache, usePaginatedApi } from "@/hooks/use-paginated-api";
+import { cn } from "@/lib/utils";
 
 type RequisitionTab = "ACTIVE" | "DRAFT" | "CLOSED" | "ARCHIVED";
 type DisplayMode = ViewMode;
@@ -248,18 +249,13 @@ export function JobsView() {
   const [departmentFilter, setDepartmentFilter] = useState("ALL");
   const [page, setPage] = useState(1);
   const [debouncedSearch, setDebouncedSearch] = useState("");
-
-  const [archivedJobs, setArchivedJobs] = useState<ArchivedJob[]>([]);
-  const [archivedLoaded, setArchivedLoaded] = useState(false);
-  const [archivedLoading, setArchivedLoading] = useState(false);
-  const [archivedError, setArchivedError] = useState<string | null>(null);
   const [archivedPage, setArchivedPage] = useState(1);
-  const [archivedPageData, setArchivedPageData] = useState<PaginatedResponse<ArchivedJob> | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
       setPage(1);
+      setArchivedPage(1);
     }, 300);
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
@@ -272,7 +268,33 @@ export function JobsView() {
     if (departmentFilter !== "ALL") params.set("department", departmentFilter);
     return `/jobs/?${params.toString()}`;
   }, [debouncedSearch, departmentFilter, jobTab, page]);
-  const { data: jobsPage, loading: jobsLoading, refresh: refreshJobs } = usePaginatedApi<Job>(jobsEndpoint);
+  const {
+    data: jobsPage,
+    loading: jobsLoading,
+    isFetching: jobsFetching,
+    refresh: refreshJobs,
+  } = usePaginatedApi<Job>(jobsEndpoint);
+
+  const archivedEndpoint = useMemo(() => {
+    if (jobTab !== "ARCHIVED") return null;
+    const params = new URLSearchParams({ page: String(archivedPage), page_size: "20" });
+    if (debouncedSearch) params.set("q", debouncedSearch);
+    if (departmentFilter !== "ALL") params.set("department", departmentFilter);
+    return `/archived-jobs/?${params.toString()}`;
+  }, [archivedPage, debouncedSearch, departmentFilter, jobTab]);
+  const {
+    data: archivedPageData,
+    loading: archivedLoading,
+    isFetching: archivedFetching,
+    error: archivedError,
+    refresh: refreshArchived,
+    setData: setArchivedPageData,
+  } = usePaginatedApi<ArchivedJob>(archivedEndpoint);
+  const archivedJobs = useMemo(
+    () => archivedPageData?.results ?? [],
+    [archivedPageData]
+  );
+
   const jobs = jobsPage?.results ?? contextJobs.filter((job) =>
     jobTab === "ACTIVE" ? job.status === "PUBLISHED" : job.status === jobTab
   );
@@ -361,37 +383,6 @@ export function JobsView() {
     }
   };
 
-  const loadArchivedJobs = useCallback(async () => {
-    setArchivedLoading(true);
-    setArchivedError(null);
-    try {
-      const params = new URLSearchParams({ page: String(archivedPage), page_size: "20" });
-      if (searchQuery.trim()) params.set("q", searchQuery.trim());
-      if (departmentFilter !== "ALL") params.set("department", departmentFilter);
-      const data = await fetchApi<PaginatedResponse<ArchivedJob>>(`/archived-jobs/?${params.toString()}`);
-      setArchivedJobs(data.results);
-      setArchivedPageData(data);
-      setArchivedLoaded(true);
-    } catch (err) {
-      console.error("Failed to fetch archived jobs:", err);
-      setArchivedError(
-        err instanceof Error ? err.message : "Could not load archived requisitions. Please try again."
-      );
-    } finally {
-      setArchivedLoading(false);
-    }
-  }, [archivedPage, departmentFilter, searchQuery]);
-
-  // Lazy-load archived jobs only when the Archived tab is opened
-  useEffect(() => {
-    if (jobTab === "ARCHIVED") {
-      const timer = setTimeout(() => {
-        void loadArchivedJobs();
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-  }, [jobTab, loadArchivedJobs]);
-
   const titleCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const j of jobs) {
@@ -414,7 +405,16 @@ export function JobsView() {
     setIsActionLoading(true);
     try {
       const restored = await fetchApi<Job>(`/archived-jobs/${archivedJob.id}/restore/`, { method: "POST" });
-      setArchivedJobs((prev) => prev.filter((j) => j.id !== archivedJob.id));
+      setArchivedPageData((prev) =>
+        prev
+          ? {
+              ...prev,
+              count: Math.max(0, prev.count - 1),
+              results: prev.results.filter((j) => j.id !== archivedJob.id),
+            }
+          : prev
+      );
+      invalidatePaginatedCache("/archived-jobs/");
       setSelectedArchivedJob(null);
       onJobUpdated(restored);
       toast.success("Position Restored", { description: `"${archivedJob.title}" has been restored to active requisitions.` });
@@ -443,7 +443,6 @@ export function JobsView() {
         toast.success("Position Reopened", { description: `"${targetJob.title}" is published.` });
       } else if (action === "archive") {
         toast.success("Position Archived", { description: `"${targetJob.title}" moved to archive.` });
-        setArchivedLoaded(false);
       } else if (action === "delete-draft") {
         toast.success("Draft Permanently Deleted", { description: `"${targetJob.title}" was removed.` });
       }
@@ -725,13 +724,12 @@ export function JobsView() {
                   setDepartmentFilter("ALL");
                   setPage(1);
                   setArchivedPage(1);
-                  setArchivedLoaded(false);
                 }}
                 tabs={[
                   { id: "ACTIVE", label: "Active", count: statusCounts.PUBLISHED || 0 },
                   { id: "DRAFT", label: "Drafts", count: statusCounts.DRAFT || 0 },
                   { id: "CLOSED", label: "Closed", count: statusCounts.CLOSED || 0 },
-                  { id: "ARCHIVED", label: "Archived", count: archivedLoaded ? archivedJobs.length : undefined },
+                  { id: "ARCHIVED", label: "Archived", count: archivedPageData ? archivedPageData.count : undefined },
                 ]}
               />
             }
@@ -771,7 +769,7 @@ export function JobsView() {
 
         {/* Main Content Area */}
         {jobTab !== "ARCHIVED" && jobsLoading && !jobsPage ? (
-          <ContextualLoading label="Loading requisitions" />
+          <TableRowsSkeleton rows={6} label="Loading requisitions" />
         ) : jobTab !== "ARCHIVED" ? (
           filteredJobs.length === 0 ? (
             <EmptyState
@@ -812,7 +810,10 @@ export function JobsView() {
               <div className="md:hidden">{renderActiveJobCards()}</div>
               <section
                 aria-label="Job requisitions table"
-                className="hidden overflow-hidden rounded-2xl border border-border bg-card shadow-xs md:block"
+                className={cn(
+                  "hidden overflow-hidden rounded-2xl border border-border bg-card shadow-xs transition-opacity duration-150 md:block",
+                  jobsFetching && "opacity-60"
+                )}
               >
                 <Table density="compact">
                   <TableHeader>
@@ -919,13 +920,13 @@ export function JobsView() {
               </section>
             </>
           )
-        ) : archivedLoading ? (
-          <ContextualLoading label="Loading archived requisitions" />
-        ) : archivedError ? (
+        ) : archivedLoading && !archivedPageData ? (
+          <TableRowsSkeleton rows={5} label="Loading archived requisitions" />
+        ) : archivedError && !archivedPageData ? (
           <ErrorState
             title="Could not load archived requisitions"
             description={archivedError}
-            onAction={() => void loadArchivedJobs()}
+            onAction={() => void refreshArchived()}
             className="rounded-2xl border border-border bg-card"
           />
         ) : filteredArchivedJobs.length === 0 ? (
@@ -1052,7 +1053,7 @@ export function JobsView() {
             pageSize={jobsPage.page_size}
             count={jobsPage.count}
             totalPages={jobsPage.total_pages}
-            loading={jobsLoading}
+            loading={jobsFetching}
             onPageChange={setPage}
           />
         ) : null}
@@ -1062,11 +1063,8 @@ export function JobsView() {
             pageSize={archivedPageData.page_size}
             count={archivedPageData.count}
             totalPages={archivedPageData.total_pages}
-            loading={archivedLoading}
-            onPageChange={(nextPage) => {
-              setArchivedPage(nextPage);
-              setArchivedLoaded(false);
-            }}
+            loading={archivedFetching}
+            onPageChange={setArchivedPage}
           />
         ) : null}
 

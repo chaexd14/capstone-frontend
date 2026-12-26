@@ -24,8 +24,10 @@ import { CreateJobModal } from "./CreateJobModal";
 import { FairnessAuditView } from "./FairnessAuditView";
 import { JobCandidatesReportDialog } from "./JobCandidatesReportDialog";
 import { ConfirmJobActionModal, JobActionType } from "./ConfirmJobActionModal";
+import { TableRowsSkeleton } from "./AdminSkeletons";
 import { fetchApi } from "@/lib/api";
 import { useRecruiter } from "@/context/RecruiterContext";
+import { cn } from "@/lib/utils";
 import { toast } from "@/components/ui/sonner";
 import {
   AlertDialog,
@@ -158,6 +160,8 @@ function ApplicationStatusBadge({ status }: { status: ApplicationStatus }) {
 interface JobProfileViewProps {
   job: Job;
   applications: Application[];
+  applicationsLoading?: boolean;
+  applicationsFetching?: boolean;
   anonymize: boolean;
   onBack: () => void;
   onApplicationUpdated: (updatedApp: Application) => void;
@@ -168,6 +172,8 @@ interface JobProfileViewProps {
 export function JobProfileView({
   job,
   applications,
+  applicationsLoading = false,
+  applicationsFetching = false,
   anonymize,
   onBack,
   onApplicationUpdated,
@@ -880,7 +886,9 @@ export function JobProfileView({
             }
           />
 
-          {(activeTab === "rankings" ? rankedApplicants : rosterApplicants).length === 0 ? (
+          {applicationsLoading ? (
+            <TableRowsSkeleton rows={5} label="Loading applicants" />
+          ) : (activeTab === "rankings" ? rankedApplicants : rosterApplicants).length === 0 ? (
             <EmptyState
               title={hasActiveFilters ? "No candidates match these filters" : "No applicants yet"}
               description={
@@ -893,7 +901,7 @@ export function JobProfileView({
               className="rounded-2xl border border-dashed border-border bg-muted/30"
             />
           ) : activeTab === "rankings" ? (
-            <>
+            <div className={cn("transition-opacity duration-150", applicationsFetching && "opacity-60")}>
               <div className="space-y-3 md:hidden">
                 {rankedApplicants.map((app) => renderMobileApplicantCard(app, true))}
               </div>
@@ -1045,9 +1053,9 @@ export function JobProfileView({
                   </TableBody>
                 </Table>
               </section>
-            </>
+            </div>
           ) : (
-            <>
+            <div className={cn("transition-opacity duration-150", applicationsFetching && "opacity-60")}>
               <div className="space-y-3 md:hidden">
                 {rosterApplicants.map((app) => renderMobileApplicantCard(app, false))}
               </div>
@@ -1186,7 +1194,7 @@ export function JobProfileView({
                   </TableBody>
                 </Table>
               </section>
-            </>
+            </div>
           )}
         </div>
       )}

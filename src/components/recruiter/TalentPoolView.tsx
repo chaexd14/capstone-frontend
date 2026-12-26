@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Scale, ShieldCheck, Sparkles, Tag } from "lucide-react";
 import { useRecruiter } from "@/context/RecruiterContext";
-import { fetchApi, type PaginatedResponse } from "@/lib/api";
+import { invalidatePaginatedCache, usePaginatedApi } from "@/hooks/use-paginated-api";
+import { cn } from "@/lib/utils";
 import { getCandidateDisplayName } from "@/lib/candidate-identity";
 import {
   Application,
@@ -13,6 +14,7 @@ import {
   RejectionReason,
 } from "@/types/application";
 import { CandidateComparisonDialog } from "./CandidateComparisonDialog";
+import { TableRowsSkeleton } from "./AdminSkeletons";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,7 +36,6 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { ContextualLoading } from "@/components/ui/contextual-loading";
 import { EmptyState, ErrorState } from "@/components/ui/feedback";
 import { Label } from "@/components/ui/label";
 import {
@@ -118,10 +119,8 @@ function formatExperienceYears(years?: number | null): string {
 export function TalentPoolView({ onSelectApplication }: TalentPoolViewProps) {
   const { applications, anonymize, onApplicationUpdated, bulkUpdateApplicationStatus } = useRecruiter();
   const [displayMode, setDisplayMode] = useState<DisplayMode>("table");
-  const [results, setResults] = useState<Application[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [minScore, setMinScore] = useState("70");
   const [minExp, setMinExp] = useState("any");
   const [tagFilter, setTagFilter] = useState("ALL");
@@ -132,54 +131,47 @@ export function TalentPoolView({ onSelectApplication }: TalentPoolViewProps) {
   const [compareOpen, setCompareOpen] = useState(false);
   const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
   const [bulkRejectionReason, setBulkRejectionReason] = useState<RejectionReason>("SKILLS_GAP");
-  const searchAbortRef = useRef<AbortController | null>(null);
   const [page, setPage] = useState(1);
-  const [pageData, setPageData] = useState<PaginatedResponse<Application> | null>(null);
 
-  const searchPool = useCallback(async () => {
-    searchAbortRef.current?.abort();
-    const controller = new AbortController();
-    searchAbortRef.current = controller;
-
-    setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams();
-      if (query.trim()) params.set("q", query.trim());
-      if (minScore !== "any") params.set("min_score", minScore);
-      if (minExp !== "any") params.set("min_exp", minExp);
-      if (tagFilter !== "ALL") params.set("tag", tagFilter);
-      params.set("page", String(page));
-      params.set("page_size", "20");
-      params.set("ordering", sortBy === "exp_desc" ? "-resume__extracted_experience_years" : sortBy === "newest" ? "-applied_at" : "-match_result__match_score");
-      const data = await fetchApi<PaginatedResponse<Application>>(`/applications/talent-pool/?${params.toString()}`, {
-        signal: controller.signal,
-      });
-      if (!controller.signal.aborted) {
-        setResults(data.results || []);
-        setPageData(data);
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
-      }
-      if (!controller.signal.aborted) {
-        setError(err instanceof Error ? err.message : "Could not search the talent pool.");
-      }
-    } finally {
-      if (!controller.signal.aborted) {
-        setLoading(false);
-      }
-    }
-  }, [minExp, minScore, page, query, sortBy, tagFilter]);
-
+  // Debounce only when the search input actually changes (no artificial delay on initial mount)
   useEffect(() => {
-    const timer = window.setTimeout(() => void searchPool(), 250);
-    return () => {
-      window.clearTimeout(timer);
-      searchAbortRef.current?.abort();
-    };
-  }, [searchPool]);
+    const trimmed = query.trim();
+    if (trimmed === debouncedQuery) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [debouncedQuery, query]);
+
+  const talentPoolEndpoint = useMemo(() => {
+    const params = new URLSearchParams();
+    if (debouncedQuery) params.set("q", debouncedQuery);
+    if (minScore !== "any") params.set("min_score", minScore);
+    if (minExp !== "any") params.set("min_exp", minExp);
+    if (tagFilter !== "ALL") params.set("tag", tagFilter);
+    params.set("page", String(page));
+    params.set("page_size", "20");
+    params.set(
+      "ordering",
+      sortBy === "exp_desc"
+        ? "-resume__extracted_experience_years"
+        : sortBy === "newest"
+          ? "-applied_at"
+          : "-match_result__match_score"
+    );
+    return `/applications/talent-pool/?${params.toString()}`;
+  }, [debouncedQuery, minExp, minScore, page, sortBy, tagFilter]);
+
+  const {
+    data: pageData,
+    loading,
+    isFetching,
+    error,
+    refresh: refreshPool,
+    setData: setPageData,
+  } = usePaginatedApi<Application>(talentPoolEndpoint);
+  const results = useMemo(() => pageData?.results ?? [], [pageData]);
 
   const applicationsById = useMemo(() => {
     const map = new Map<number, Application>();
@@ -255,44 +247,57 @@ export function TalentPoolView({ onSelectApplication }: TalentPoolViewProps) {
 
   const syncUpdatedApplication = useCallback(
     (updated: Application) => {
-      setResults((prev) =>
-        prev.map((item) => (item.id === updated.id ? { ...item, ...updated } : item))
+      setPageData((prev) =>
+        prev
+          ? {
+              ...prev,
+              results: prev.results.map((item) =>
+                item.id === updated.id ? { ...item, ...updated } : item
+              ),
+            }
+          : prev
       );
       onApplicationUpdated(updated);
     },
-    [onApplicationUpdated]
+    [onApplicationUpdated, setPageData]
   );
 
   const executeBulkMove = async (targetStatus: ApplicationStatus, rejectionReason?: RejectionReason) => {
     if (activeSelectedIds.length === 0 || bulkWorking) return;
     const idsToMove = [...activeSelectedIds];
     const idSet = new Set(idsToMove);
-    const prevResults = results;
+    const prevPageData = pageData;
 
     setBulkWorking(true);
     setRejectDialogOpen(false);
     setSelectedIds([]);
-    setResults((prev) =>
-      prev.map((item) =>
-        idSet.has(item.id)
-          ? {
-              ...item,
-              status: targetStatus,
-              rejection_reason: targetStatus === "REJECTED" ? rejectionReason ?? "" : "",
-            }
-          : item
-      )
+    setPageData((prev) =>
+      prev
+        ? {
+            ...prev,
+            results: prev.results.map((item) =>
+              idSet.has(item.id)
+                ? {
+                    ...item,
+                    status: targetStatus,
+                    rejection_reason: targetStatus === "REJECTED" ? rejectionReason ?? "" : "",
+                  }
+                : item
+            ),
+          }
+        : prev
     );
 
     try {
       const count = await bulkUpdateApplicationStatus(idsToMove, targetStatus, {
         reason: rejectionReason,
       });
+      invalidatePaginatedCache("/applications/talent-pool/");
       toast.success(
         `${count} candidate${count === 1 ? "" : "s"} moved to ${STATUS_META[targetStatus].label}`
       );
     } catch (err) {
-      setResults(prevResults);
+      setPageData(prevPageData);
       setSelectedIds(idsToMove);
       toast.error("Bulk update failed", {
         description: err instanceof Error ? err.message : "Could not update selected candidates. Try again.",
@@ -593,13 +598,13 @@ export function TalentPoolView({ onSelectApplication }: TalentPoolViewProps) {
         }
       />
 
-      {loading ? (
-        <ContextualLoading label="Searching talent pool" />
-      ) : error ? (
+      {loading && !pageData ? (
+        <TableRowsSkeleton rows={6} label="Searching talent pool" />
+      ) : error && !pageData ? (
         <ErrorState
           title="Talent pool unavailable"
           description={error}
-          onAction={() => void searchPool()}
+          onAction={() => void refreshPool(true)}
         />
       ) : sortedResults.length === 0 ? (
         <EmptyState
@@ -610,13 +615,20 @@ export function TalentPoolView({ onSelectApplication }: TalentPoolViewProps) {
           className="rounded-2xl border border-dashed border-border bg-muted/30"
         />
       ) : displayMode === "cards" ? (
-        renderTalentCards()
+        <div className={cn("transition-opacity duration-150", isFetching && "opacity-60")}>
+          {renderTalentCards()}
+        </div>
       ) : (
         <>
-          <div className="md:hidden">{renderTalentCards()}</div>
+          <div className={cn("transition-opacity duration-150 md:hidden", isFetching && "opacity-60")}>
+            {renderTalentCards()}
+          </div>
           <section
             aria-label="Talent pool table"
-            className="hidden overflow-hidden rounded-2xl border border-border bg-card shadow-xs md:block"
+            className={cn(
+              "hidden overflow-hidden rounded-2xl border border-border bg-card shadow-xs transition-opacity duration-150 md:block",
+              isFetching && "opacity-60"
+            )}
           >
             <Table density="compact">
               <TableHeader>
@@ -775,7 +787,7 @@ export function TalentPoolView({ onSelectApplication }: TalentPoolViewProps) {
           pageSize={pageData.page_size}
           count={pageData.count}
           totalPages={pageData.total_pages}
-          loading={loading}
+          loading={isFetching}
           onPageChange={(nextPage) => {
             setSelectedIds([]);
             setPage(nextPage);
