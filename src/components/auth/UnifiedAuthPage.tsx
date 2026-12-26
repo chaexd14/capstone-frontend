@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { getSafeRedirectUrl } from "@/lib/auth-redirect";
+import { appendWelcomeParam, getSafeRedirectUrl } from "@/lib/auth-redirect";
 import React, { useState, useEffect, useId } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -230,11 +230,12 @@ export function UnifiedAuthPage({ initialRole = "applicant" }: UnifiedAuthPagePr
     setLoading(true);
 
     try {
+      const signupRedirectUrl = appendWelcomeParam(resolvedNextUrl);
       const { data, error } = await supabase.auth.signUp({
         email: cleanEmail,
         password: signUpPassword,
         options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(resolvedNextUrl)}`,
+          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(signupRedirectUrl)}`,
           data: {
             role: "applicant",
             full_name: cleanName,
@@ -252,7 +253,7 @@ export function UnifiedAuthPage({ initialRole = "applicant" }: UnifiedAuthPagePr
       if (data.session) {
         setSuccessMsg("Account created successfully! Redirecting...");
         setTimeout(() => {
-          router.push(resolvedNextUrl);
+          router.push(signupRedirectUrl);
           router.refresh();
         }, 800);
       } else {

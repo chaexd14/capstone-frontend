@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, MapPin, Search } from "lucide-react";
+import Link from "next/link";
+import { ArrowLeft, ArrowRight, Check, FileText, MapPin, RefreshCw, Search, UploadCloud } from "lucide-react";
 import type { Application } from "@/types/application";
 import type { Job } from "@/types/job";
 import { ApiError, fetchApi, type PaginatedResponse } from "@/lib/api";
@@ -22,8 +23,18 @@ interface Recommendation {
   considerations: string[];
 }
 
+interface SourceResumeSummary {
+  id: number;
+  original_filename: string;
+  label: string;
+}
+
 interface RecommendationResponse extends PaginatedResponse<Recommendation> {
   profile_available: boolean;
+  source_type?: "profile_resume" | "application" | null;
+  source_resume?: SourceResumeSummary | null;
+  source_job_title?: string | null;
+  has_pending_profile_resumes?: boolean;
 }
 
 const RATINGS: Record<FitRating, { label: string; status: NonNullable<StatusBadgeProps["status"]> }> = {
@@ -33,37 +44,48 @@ const RATINGS: Record<FitRating, { label: string; status: NonNullable<StatusBadg
 };
 
 interface RecommendedJobsViewProps {
-  application: Application;
+  application?: Application;
   appliedJobIds: ReadonlySet<number>;
-  onBack: () => void;
+  onBack?: () => void;
   onExplore: () => void;
   onOpenJobDetails: (job: Job) => void;
 }
 
 export function RecommendedJobsView({ application, appliedJobIds, onBack, onExplore, onOpenJobDetails }: RecommendedJobsViewProps) {
+  const isApplicationMode = Boolean(application);
   const headingRef = useRef<HTMLDivElement>(null);
   const detailRequest = useRef<AbortController | null>(null);
   const [page, setPage] = useState(1);
   const [attempt, setAttempt] = useState(0);
+  const [pollAttempt, setPollAttempt] = useState(0);
   const [results, setResults] = useState<Recommendation[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [profileAvailable, setProfileAvailable] = useState(true);
+  const [sourceType, setSourceType] = useState<"profile_resume" | "application" | null>(null);
+  const [sourceResume, setSourceResume] = useState<SourceResumeSummary | null>(null);
+  const [sourceJobTitle, setSourceJobTitle] = useState<string | null>(null);
+  const [hasPendingProfileResumes, setHasPendingProfileResumes] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [openingJob, setOpeningJob] = useState<number | null>(null);
   const [detailError, setDetailError] = useState<{ id: number; message: string } | null>(null);
 
   useEffect(() => {
-    headingRef.current?.focus();
+    if (isApplicationMode) {
+      headingRef.current?.focus();
+    }
     return () => detailRequest.current?.abort();
-  }, []);
+  }, [isApplicationMode]);
 
   useEffect(() => {
     const controller = new AbortController();
+    const endpoint = application
+      ? `/applications/${application.id}/suggested-jobs/?page=${page}&page_size=10`
+      : `/applications/recommended-jobs/?page=${page}&page_size=10`;
     const getRecommendations = async () => {
       try {
         const data = await fetchApi<RecommendationResponse>(
-          `/applications/${application.id}/suggested-jobs/?page=${page}&page_size=10`,
+          endpoint,
           { signal: controller.signal, cache: "no-store" },
         );
         if (controller.signal.aborted) return;
@@ -72,6 +94,10 @@ export function RecommendedJobsView({ application, appliedJobIds, onBack, onExpl
         ]);
         setHasMore(Boolean(data.next));
         setProfileAvailable(data.profile_available);
+        setSourceType(data.source_type ?? null);
+        setSourceResume(data.source_resume ?? null);
+        setSourceJobTitle(data.source_job_title ?? null);
+        setHasPendingProfileResumes(Boolean(data.has_pending_profile_resumes));
       } catch (caught) {
         if (controller.signal.aborted) return;
         setError(caught instanceof ApiError && caught.status < 500 ? caught.message : "We could not find your recommended jobs right now. Please try again.");
@@ -81,7 +107,31 @@ export function RecommendedJobsView({ application, appliedJobIds, onBack, onExpl
     };
     void getRecommendations();
     return () => controller.abort();
-  }, [application.id, page, attempt]);
+  }, [application, page, attempt, pollAttempt]);
+
+  useEffect(() => {
+    if (
+      isApplicationMode ||
+      profileAvailable ||
+      !hasPendingProfileResumes ||
+      loading ||
+      Boolean(error) ||
+      pollAttempt >= 24
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPollAttempt((count) => count + 1);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [
+    isApplicationMode,
+    profileAvailable,
+    hasPendingProfileResumes,
+    loading,
+    error,
+    pollAttempt,
+  ]);
 
   const retry = () => {
     setError("");
@@ -106,8 +156,11 @@ export function RecommendedJobsView({ application, appliedJobIds, onBack, onExpl
       // Recommended roles may be outside the public job list's currently loaded page.
       const job = await fetchApi<Job>(`/jobs/${id}/`, { signal: controller.signal, cache: "no-store" });
       if (!controller.signal.aborted) {
-        if (job.status === "PUBLISHED") onOpenJobDetails(job);
-        else setDetailError({ id, message: "This position is no longer available. Explore another recommendation." });
+        if (job.status === "PUBLISHED") {
+          onOpenJobDetails(job);
+        } else {
+          setDetailError({ id, message: "This position is no longer available. Explore another recommendation." });
+        }
       }
     } catch (caught) {
       if (!controller.signal.aborted) {
@@ -122,21 +175,51 @@ export function RecommendedJobsView({ application, appliedJobIds, onBack, onExpl
 
   const visible = results.filter((item) => !appliedJobIds.has(item.job.id));
 
+  const headerTitle = isApplicationMode ? "Jobs that may be a better fit" : "Recommended for you";
+  const headerDescription = isApplicationMode
+    ? `Open roles ranked using qualifications in your submitted resume for ${application?.job_title || "this application"}. Each employer evaluates new applications separately.`
+    : sourceType === "profile_resume" && sourceResume
+      ? `Open roles ranked using qualifications from your saved resume (${sourceResume.original_filename}). Each employer evaluates new applications separately.`
+      : sourceJobTitle
+        ? `Open roles ranked using qualifications from your latest processed resume (submitted for ${sourceJobTitle}). Each employer evaluates new applications separately.`
+        : "Open roles ranked using qualifications from your saved profile resume. Each employer evaluates new applications separately.";
+  const emptyTitle = profileAvailable
+    ? "No suitable open roles found"
+    : isApplicationMode
+      ? "Resume qualifications unavailable"
+      : hasPendingProfileResumes
+        ? "Analyzing your saved resume…"
+        : "Upload your resume to unlock recommendations";
+  const emptyDescription = profileAvailable
+    ? "Explore the full job directory for other opportunities, or check back as new roles are posted."
+    : isApplicationMode
+      ? "We need the qualifications from a processed resume to personalize your recommendations. You can still explore all open roles."
+      : hasPendingProfileResumes
+        ? "We are finishing the qualification scan on your uploaded resume. Refresh in a moment to view matching open roles."
+        : "Save your resume in your profile to see ranked job matches here right away and apply in one click.";
+
   return (
     <div className="space-y-5">
       <Section className="space-y-4">
-        <Button type="button" variant="ghost" className="-ml-2" onClick={onBack}>
-          <ArrowLeft aria-hidden="true" /> Back to My Applications
-        </Button>
+        {isApplicationMode && onBack ? (
+          <Button type="button" variant="ghost" className="-ml-2" onClick={onBack}>
+            <ArrowLeft aria-hidden="true" /> Back to My Applications
+          </Button>
+        ) : null}
         <div ref={headingRef} tabIndex={-1} className="outline-none">
           <PageHeader>
             <div>
-              <PageHeaderTitle>Jobs that may be a better fit</PageHeaderTitle>
-              <PageHeaderDescription>
-                Open roles ranked using qualifications in your submitted resume for {application.job_title || "this application"}. Each employer evaluates new applications separately.
-              </PageHeaderDescription>
+              <PageHeaderTitle>{headerTitle}</PageHeaderTitle>
+              <PageHeaderDescription>{headerDescription}</PageHeaderDescription>
             </div>
             <PageHeaderActions>
+              {!isApplicationMode ? (
+                <Button asChild variant="outline">
+                  <Link href="/account#resumes">
+                    <FileText aria-hidden="true" /> Manage resume
+                  </Link>
+                </Button>
+              ) : null}
               <Button type="button" variant="outline" onClick={onExplore}>
                 <Search aria-hidden="true" /> Explore all roles
               </Button>
@@ -160,11 +243,43 @@ export function RecommendedJobsView({ application, appliedJobIds, onBack, onExpl
         <Card><ErrorState title="Recommendations unavailable" description={error} onAction={retry} /></Card>
       ) : visible.length === 0 && !hasMore ? (
         <Card>
-          <EmptyState
-            title={profileAvailable ? "No suitable open roles found" : "Resume qualifications unavailable"}
-            description={profileAvailable ? "Explore the full job directory for other opportunities, or check back as new roles are posted." : "We need the qualifications from a processed resume to personalize your recommendations. You can still explore all open roles."}
-            actionLabel="Explore Open Roles" onAction={onExplore}
-          />
+          {!profileAvailable && !isApplicationMode ? (
+            <div className="flex flex-col items-center justify-center gap-4 px-6 py-12 text-center">
+              <div className="grid size-12 place-items-center rounded-2xl bg-secondary text-primary">
+                {hasPendingProfileResumes ? (
+                  <RefreshCw className="size-6 animate-spin" aria-hidden="true" />
+                ) : (
+                  <UploadCloud className="size-6" aria-hidden="true" />
+                )}
+              </div>
+              <div className="max-w-md space-y-1.5">
+                <h2 className="text-lg font-bold tracking-tight text-foreground">{emptyTitle}</h2>
+                <p className="text-sm leading-6 text-muted-foreground">{emptyDescription}</p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {hasPendingProfileResumes ? (
+                  <Button type="button" onClick={retry}>
+                    <RefreshCw aria-hidden="true" /> Refresh recommendations
+                  </Button>
+                ) : (
+                  <Button asChild>
+                    <Link href="/account#resumes">
+                      <UploadCloud aria-hidden="true" /> Upload in My Resume
+                    </Link>
+                  </Button>
+                )}
+                <Button type="button" variant="outline" onClick={onExplore}>
+                  Explore Open Roles
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <EmptyState
+              title={emptyTitle}
+              description={emptyDescription}
+              actionLabel="Explore Open Roles" onAction={onExplore}
+            />
+          )}
         </Card>
       ) : (
         <div className="space-y-4" aria-label="Recommended jobs, ranked by fit">
@@ -204,7 +319,12 @@ export function RecommendedJobsView({ application, appliedJobIds, onBack, onExpl
                 </CardContent>
                 <CardFooter className="flex flex-wrap items-center justify-between gap-3 p-5 sm:px-6">
                   {detailError?.id === job.id && <p role="alert" className="text-sm text-destructive">{detailError.message}</p>}
-                  <Button type="button" className="ml-auto" disabled={openingJob !== null} onClick={() => void viewJob(job.id)}>
+                  <Button
+                    type="button"
+                    className="ml-auto"
+                    disabled={openingJob !== null}
+                    onClick={() => void viewJob(job.id)}
+                  >
                     {openingJob === job.id ? <Spinner className="text-current" label="Opening job details" /> : null}
                     {openingJob === job.id ? "Opening…" : "View job details"}
                     {openingJob !== job.id && <ArrowRight aria-hidden="true" />}

@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation";
 import { ApplicantPortal } from "@/components/applicant/ApplicantPortal";
 import { Job } from "@/types/job";
 import { Application } from "@/types/application";
+import type {
+  ApplicantProfileResume,
+  ApplicantProfileResumeListResponse,
+} from "@/types/account";
 import { fetchApi, type PaginatedResponse } from "@/lib/api";
 import { createClient } from "@/lib/supabase/client";
 import { removeChannelSafely, subscribeToChannelSafely } from "@/lib/supabase/realtime";
@@ -25,8 +29,10 @@ export function CareersClient({
   const supabase = useMemo(() => createClient(), []);
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [sessionLoaded, setSessionLoaded] = useState(false);
   const [jobs, setJobs] = useState<Job[]>(initialJobs);
   const [applications, setApplications] = useState<Application[]>([]);
+  const [savedResume, setSavedResume] = useState<ApplicantProfileResume | null>(null);
   const [backendOnline, setBackendOnline] = useState(initialBackendOnline);
   const [jobPage, setJobPage] = useState(1);
   const [applicationPage, setApplicationPage] = useState(1);
@@ -63,6 +69,17 @@ export function CareersClient({
     lastApplicationSyncRef.current = Date.now();
   }, []);
 
+  const refreshSavedResume = useCallback(async () => {
+    try {
+      const data = await fetchApi<ApplicantProfileResumeListResponse>("/profile/resumes/", {
+        cache: "no-store",
+      });
+      setSavedResume(data.results?.[0] ?? null);
+    } catch {
+      // Non-applicant accounts or transient errors keep null saved resume
+    }
+  }, []);
+
   const loadSessionData = useCallback(async () => {
     try {
       const {
@@ -70,24 +87,32 @@ export function CareersClient({
       } = await supabase.auth.getUser();
       setCurrentUser(user);
 
-      const applicationsRequest = user
-        ? fetchApi<PaginatedResponse<Application>>(
+      if (user) {
+        const [appsData, resumesData] = await Promise.all([
+          fetchApi<PaginatedResponse<Application>>(
             `/applications/?user_id=${user.id}&page=1&page_size=20`
-          )
-        : Promise.resolve(null);
-      const appsData = await applicationsRequest;
+          ).catch(() => null),
+          fetchApi<ApplicantProfileResumeListResponse>("/profile/resumes/", {
+            cache: "no-store",
+          }).catch(() => null),
+        ]);
 
-      if (appsData) {
-        setApplications(appsData.results);
-        setApplicationPage(1);
-        setHasMoreApplications(Boolean(appsData.next));
-        lastApplicationSyncRef.current = Date.now();
+        if (appsData) {
+          setApplications(appsData.results);
+          setApplicationPage(1);
+          setHasMoreApplications(Boolean(appsData.next));
+          lastApplicationSyncRef.current = Date.now();
+        }
+        setSavedResume(resumesData?.results?.[0] ?? null);
       } else {
-        // Unauthenticated guest: empty applications list
+        // Unauthenticated guest: empty applications and saved resume
         setApplications([]);
+        setSavedResume(null);
       }
     } catch (err) {
       console.error("Session data load error:", err);
+    } finally {
+      setSessionLoaded(true);
     }
   }, [supabase]);
 
@@ -219,6 +244,7 @@ export function CareersClient({
     } catch {}
     setCurrentUser(null);
     setApplications([]);
+    setSavedResume(null);
     router.push("/applicant/login");
     router.refresh();
   };
@@ -235,6 +261,14 @@ export function CareersClient({
           <ApplicantPortal
             jobs={jobs}
             applications={applications}
+            savedResume={savedResume}
+            sessionLoaded={sessionLoaded}
+            onSavedResumeChanged={(uploaded?: ApplicantProfileResume) => {
+              if (uploaded) {
+                setSavedResume(uploaded);
+              }
+              void refreshSavedResume();
+            }}
             onApplicationCreated={handleApplicationCreated}
             currentUser={currentUser}
             onLogout={handleLogout}

@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { getSafeRedirectUrl } from "@/lib/auth-redirect";
+import { appendWelcomeParam, getSafeRedirectUrl } from "@/lib/auth-redirect";
 import React, { useState, useId, useMemo } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -73,6 +73,7 @@ export function SignupPageComponent({}: SignupPageComponentProps = {}) {
   const repeatPasswordInputId = useId();
 
   const resolvedNextUrl = getSafeRedirectUrl(nextParam, "/careers");
+  const signupRedirectUrl = appendWelcomeParam(resolvedNextUrl);
   const loginUrl = "/login";
 
   const passwordValidation = useMemo(() => validatePasswordStrength(password), [password]);
@@ -192,7 +193,7 @@ export function SignupPageComponent({}: SignupPageComponentProps = {}) {
         email: cleanEmail,
         password: password,
         options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(resolvedNextUrl)}`,
+          emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(signupRedirectUrl)}`,
           data: {
             role: "applicant",
             full_name: fullName,
@@ -219,7 +220,7 @@ export function SignupPageComponent({}: SignupPageComponentProps = {}) {
           description: "Welcome to TalentMatch! Redirecting to your dashboard...",
         });
         setTimeout(() => {
-          router.push(resolvedNextUrl);
+          router.push(signupRedirectUrl);
           router.refresh();
         }, 800);
       } else {

@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { CheckCircle2, KeyRound, Loader2, Mail, Pencil, ShieldCheck, UserRound } from "lucide-react";
+import { CheckCircle2, KeyRound, Loader2, Mail, Pencil, Phone, ShieldCheck, UserRound } from "lucide-react";
 import { toast } from "sonner";
 
+import { ResumeLibrarySection } from "@/components/account/ResumeLibrarySection";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,7 @@ import {
 } from "@/components/ui/section";
 import { ApiError, fetchApi } from "@/lib/api";
 import { createClient } from "@/lib/supabase/client";
-import { validateName } from "@/lib/validation";
+import { validateName, validatePhone } from "@/lib/validation";
 import type { AccountIdentity, AccountIdentityResponse } from "@/types/account";
 
 interface AccountSettingsProps {
@@ -42,10 +43,13 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
   const [editing, setEditing] = useState(false);
   const [firstName, setFirstName] = useState(identity.first_name);
   const [lastName, setLastName] = useState(identity.last_name);
+  const [phone, setPhone] = useState(identity.phone || "");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
   const [resetSent, setResetSent] = useState(false);
+
+  const isApplicant = currentIdentity.role.toLowerCase() === "applicant";
 
   const fullName =
     [currentIdentity.first_name, currentIdentity.last_name].filter(Boolean).join(" ").trim() ||
@@ -55,6 +59,7 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
   const beginEditing = () => {
     setFirstName(currentIdentity.first_name);
     setLastName(currentIdentity.last_name);
+    setPhone(currentIdentity.phone || "");
     setFieldErrors({});
     setEditing(true);
   };
@@ -62,6 +67,7 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
   const cancelEditing = () => {
     setFirstName(currentIdentity.first_name);
     setLastName(currentIdentity.last_name);
+    setPhone(currentIdentity.phone || "");
     setFieldErrors({});
     setEditing(false);
   };
@@ -70,10 +76,12 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
     event.preventDefault();
     const firstError = validateName(firstName, "First name");
     const lastError = validateName(lastName, "Last name");
-    if (firstError || lastError) {
+    const phoneError = isApplicant ? validatePhone(phone, false) : null;
+    if (firstError || lastError || phoneError) {
       setFieldErrors({
         ...(firstError ? { first_name: firstError } : {}),
         ...(lastError ? { last_name: lastError } : {}),
+        ...(phoneError ? { phone: phoneError } : {}),
       });
       return;
     }
@@ -81,17 +89,25 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
     setSaving(true);
     setFieldErrors({});
     try {
+      const payload: Record<string, string> = {
+        first_name: firstName.trim(),
+        last_name: lastName.trim(),
+      };
+      if (isApplicant) {
+        payload.phone = phone.trim();
+      }
       const response = await fetchApi<AccountIdentityResponse>("/auth/me/", {
         method: "PATCH",
-        body: JSON.stringify({ first_name: firstName.trim(), last_name: lastName.trim() }),
+        body: JSON.stringify(payload),
       });
       setCurrentIdentity(response.user);
       setFirstName(response.user.first_name);
       setLastName(response.user.last_name);
+      setPhone(response.user.phone || "");
       setEditing(false);
       onIdentityUpdated?.(response.user);
       toast.success("Profile updated", {
-        description: "Your name is now updated across TalentMatch.",
+        description: "Your profile details are now updated across TalentMatch.",
       });
     } catch (error) {
       if (error instanceof ApiError) {
@@ -222,6 +238,31 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
                 />
               </FormField>
             </div>
+            {isApplicant ? (
+              <FormField
+                label="Default phone number"
+                htmlFor="account-phone"
+                description="Auto-fills your phone number when applying to jobs."
+                error={fieldErrors.phone}
+              >
+                <Input
+                  id="account-phone"
+                  type="tel"
+                  value={phone}
+                  onChange={(event) => {
+                    setPhone(event.target.value);
+                    if (fieldErrors.phone) {
+                      setFieldErrors((current) => ({ ...current, phone: "" }));
+                    }
+                  }}
+                  placeholder="e.g. +63 917 123 4567"
+                  autoComplete="tel"
+                  aria-invalid={Boolean(fieldErrors.phone)}
+                  aria-describedby={fieldErrors.phone ? "account-phone-error" : undefined}
+                  disabled={saving}
+                />
+              </FormField>
+            ) : null}
             <div className="flex flex-col-reverse gap-2 border-t border-border pt-5 sm:flex-row sm:justify-end">
               <Button type="button" variant="ghost" onClick={cancelEditing} disabled={saving}>
                 Cancel
@@ -248,9 +289,25 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
                 {currentIdentity.email}
               </dd>
             </div>
+            {isApplicant ? (
+              <div className="grid gap-1 py-4 sm:grid-cols-[12rem_1fr] sm:items-center">
+                <dt className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+                  <Phone className="size-4" aria-hidden="true" /> Phone number
+                </dt>
+                <dd className="text-sm font-semibold text-foreground sm:text-right">
+                  {currentIdentity.phone ? (
+                    currentIdentity.phone
+                  ) : (
+                    <span className="font-normal text-muted-foreground">Not set</span>
+                  )}
+                </dd>
+              </div>
+            ) : null}
           </dl>
         )}
       </Section>
+
+      {isApplicant ? <ResumeLibrarySection /> : null}
 
       <Section aria-labelledby="account-security-title">
         <SectionHeader>

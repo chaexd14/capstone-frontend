@@ -6,10 +6,12 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Job } from "@/types/job";
 import { Application } from "@/types/application";
+import type { ApplicantProfileResume } from "@/types/account";
 import type { User } from "@supabase/supabase-js";
 import {
   Bookmark,
   ChevronDown,
+  FileText,
   Loader2,
   LogIn,
   LogOut,
@@ -48,6 +50,12 @@ const JobDetailSheet = dynamic(() =>
 const MyApplicationsView = dynamic(() =>
   import("./MyApplicationsView").then((module) => module.MyApplicationsView)
 );
+const RecommendedJobsView = dynamic(() =>
+  import("./RecommendedJobsView").then((module) => module.RecommendedJobsView)
+);
+const ResumeOnboardingModal = dynamic(() =>
+  import("./ResumeOnboardingModal").then((module) => module.ResumeOnboardingModal)
+);
 const NotificationBell = dynamic(() =>
   import("@/components/notifications/NotificationBell").then((module) => module.NotificationBell)
 );
@@ -55,6 +63,9 @@ const NotificationBell = dynamic(() =>
 interface ApplicantPortalProps {
   jobs: Job[];
   applications: Application[];
+  savedResume?: ApplicantProfileResume | null;
+  sessionLoaded?: boolean;
+  onSavedResumeChanged?: (uploaded?: ApplicantProfileResume) => void;
   onApplicationCreated: (app: Application) => void;
   currentUser?: User | null;
   onLogout?: () => void;
@@ -66,7 +77,7 @@ interface ApplicantPortalProps {
   onLoadMoreApplications?: () => void;
 }
 
-type NavTabValue = "Explore" | "Bookmark" | "My Applications";
+type NavTabValue = "Explore" | "Recommended" | "Bookmark" | "My Applications";
 
 function sentenceCase(value: string) {
   const trimmedValue = value.trim();
@@ -97,6 +108,9 @@ const JOB_TYPES = [
 export function ApplicantPortal({
   jobs,
   applications,
+  savedResume = null,
+  sessionLoaded = false,
+  onSavedResumeChanged,
   onApplicationCreated,
   currentUser,
   onLogout,
@@ -114,15 +128,19 @@ export function ApplicantPortal({
   const initialNavTab: NavTabValue =
     tabParam === "MY_APPLICATIONS"
       ? "My Applications"
-      : tabParam === "BOOKMARK"
-        ? "Bookmark"
-        : "Explore";
+      : tabParam === "RECOMMENDED"
+        ? "Recommended"
+        : tabParam === "BOOKMARK"
+          ? "Bookmark"
+          : "Explore";
   const [navTab, setNavTab] = useState<NavTabValue>(initialNavTab);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       if (tabParam === "MY_APPLICATIONS") {
         setNavTab("My Applications");
+      } else if (tabParam === "RECOMMENDED") {
+        setNavTab("Recommended");
       } else if (tabParam === "BOOKMARK") {
         setNavTab("Bookmark");
       } else if (tabParam === "EXPLORE") {
@@ -170,6 +188,73 @@ export function ApplicantPortal({
   // Apply Modal state
   const [selectedJobForApply, setSelectedJobForApply] = useState<Job | null>(null);
   const [isApplyOpen, setIsApplyOpen] = useState(false);
+
+  // Post-signup resume onboarding modal state
+  const [onboardingDismissedUserId, setOnboardingDismissedUserId] = useState<string | null>(null);
+
+  const userRole = String(
+    currentUser?.app_metadata?.role || currentUser?.user_metadata?.role || "applicant"
+  ).toLowerCase();
+  const isApplicantAccount =
+    Boolean(currentUser) && !["recruiter", "superadmin", "admin"].includes(userRole);
+  const hasJobDeepLink = Boolean(searchParams.get("jobId"));
+  const onboardingStorageKey = currentUser
+    ? `talentmatch_resume_onboarding_dismissed:${currentUser.id}`
+    : null;
+
+  const isOnboardingPersistedDismissed = useMemo(() => {
+    if (!onboardingStorageKey || typeof window === "undefined") return false;
+    try {
+      return localStorage.getItem(onboardingStorageKey) === "1";
+    } catch {
+      return false;
+    }
+  }, [onboardingStorageKey]);
+
+  const showResumeOnboarding = Boolean(
+    sessionLoaded &&
+      isApplicantAccount &&
+      !savedResume &&
+      applications.length === 0 &&
+      !hasJobDeepLink &&
+      !isApplyOpen &&
+      !isSheetOpen &&
+      onboardingDismissedUserId !== currentUser?.id &&
+      !isOnboardingPersistedDismissed
+  );
+
+  const clearWelcomeParam = () => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("welcome")) return;
+    params.delete("welcome");
+    const nextQuery = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      nextQuery ? `${window.location.pathname}?${nextQuery}` : window.location.pathname
+    );
+  };
+
+  const handleDismissOnboarding = () => {
+    if (onboardingStorageKey && typeof window !== "undefined") {
+      try {
+        localStorage.setItem(onboardingStorageKey, "1");
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+    if (currentUser) {
+      setOnboardingDismissedUserId(currentUser.id);
+    }
+    clearWelcomeParam();
+  };
+
+  const handleOnboardingUploaded = (uploaded: ApplicantProfileResume) => {
+    handleDismissOnboarding();
+    onSavedResumeChanged?.(uploaded);
+    setNavTab("Recommended");
+  };
 
   // Bookmarks stored in localStorage
   const [bookmarkedIds, setBookmarkedIds] = useState<Set<number>>(() => {
@@ -388,6 +473,7 @@ export function ApplicantPortal({
   const desktopPortalTabs = useMemo<NavTab[]>(
     () => [
       { id: "Explore", label: "Explore" },
+      ...(currentUser ? [{ id: "Recommended", label: "Recommended" }] : []),
       {
         id: "Bookmark",
         label: "Bookmarks",
@@ -399,12 +485,13 @@ export function ApplicantPortal({
         count: applications.length > 0 ? applications.length : undefined,
       },
     ],
-    [bookmarkedIds.size, applications.length]
+    [currentUser, bookmarkedIds.size, applications.length]
   );
 
   const mobilePortalTabs = useMemo<NavTab[]>(
     () => [
       { id: "Explore", label: "Explore" },
+      ...(currentUser ? [{ id: "Recommended", label: "Recommended" }] : []),
       {
         id: "Bookmark",
         label: "Saved",
@@ -416,8 +503,10 @@ export function ApplicantPortal({
         count: applications.length > 0 ? applications.length : undefined,
       },
     ],
-    [bookmarkedIds.size, applications.length]
+    [currentUser, bookmarkedIds.size, applications.length]
   );
+
+  const activeNavTab: NavTabValue = !currentUser && navTab === "Recommended" ? "Explore" : navTab;
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col font-sans">
@@ -449,7 +538,7 @@ export function ApplicantPortal({
             </Link>
             <NavTabs
               label="Portal navigation"
-              value={navTab}
+              value={activeNavTab}
               onValueChange={(next) => setNavTab(next as NavTabValue)}
               tabs={desktopPortalTabs}
               className="border-b-0 w-auto"
@@ -488,6 +577,15 @@ export function ApplicantPortal({
 
                 <DropdownMenuSeparator />
 
+                {currentUser ? (
+                  <DropdownMenuItem
+                    onSelect={() => setNavTab("Recommended")}
+                    className="h-10 justify-between"
+                  >
+                    <span>Recommended Jobs</span>
+                  </DropdownMenuItem>
+                ) : null}
+
                 <DropdownMenuItem
                   onSelect={() => setNavTab("My Applications")}
                   className="h-10 justify-between"
@@ -509,6 +607,20 @@ export function ApplicantPortal({
                 </DropdownMenuItem>
 
                 <DropdownMenuSeparator />
+
+                {currentUser ? (
+                  <DropdownMenuItem asChild className="h-10 justify-between">
+                    <Link href="/account#resumes">
+                      <span className="inline-flex items-center gap-2">
+                        <FileText className="size-4" aria-hidden="true" />
+                        <span>My Resume</span>
+                      </span>
+                      <span className="text-xs font-semibold text-muted-foreground">
+                        {savedResume ? "Saved" : "Not set"}
+                      </span>
+                    </Link>
+                  </DropdownMenuItem>
+                ) : null}
 
                 {currentUser ? (
                   <DropdownMenuItem asChild>
@@ -546,7 +658,7 @@ export function ApplicantPortal({
         <div className="md:hidden border-t border-border bg-card px-2">
           <NavTabs
             label="Mobile portal navigation"
-            value={navTab}
+            value={activeNavTab}
             onValueChange={(next) => setNavTab(next as NavTabValue)}
             tabs={mobilePortalTabs}
             fullWidth
@@ -573,7 +685,7 @@ export function ApplicantPortal({
       {/* ============================================================== */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
         {/* Canonical Floating Search & Filter Card */}
-        {navTab !== "My Applications" && (
+        {(activeNavTab === "Explore" || activeNavTab === "Bookmark") && (
           <Card className="p-3 sm:p-4 shadow-md">
             <CollectionToolbar
               label="Open position filters"
@@ -634,7 +746,7 @@ export function ApplicantPortal({
         )}
 
         {/* Explore & Bookmark Views */}
-        {navTab !== "My Applications" && (
+        {(activeNavTab === "Explore" || activeNavTab === "Bookmark") && (
           <div className="space-y-6">
             {navTab === "Bookmark" && (
               <Card className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -831,8 +943,17 @@ export function ApplicantPortal({
           </div>
         )}
 
+        {/* Recommended View */}
+        {activeNavTab === "Recommended" && currentUser && (
+          <RecommendedJobsView
+            appliedJobIds={appliedJobIds}
+            onExplore={() => setNavTab("Explore")}
+            onOpenJobDetails={handleOpenJobDetails}
+          />
+        )}
+
         {/* My Applications View */}
-        {navTab === "My Applications" && (
+        {activeNavTab === "My Applications" && (
           <MyApplicationsView
             applications={applications}
             jobs={jobs}
@@ -871,6 +992,8 @@ export function ApplicantPortal({
       {selectedJobForApply && <ApplyModal
         job={selectedJobForApply}
         isOpen={isApplyOpen}
+        savedResume={savedResume}
+        onSavedResumeChanged={onSavedResumeChanged}
         onClose={() => {
           setIsApplyOpen(false);
           setSelectedJobForApply(null);
@@ -884,6 +1007,18 @@ export function ApplicantPortal({
           setNavTab("My Applications");
         }}
       />}
+
+      {showResumeOnboarding && (
+        <ResumeOnboardingModal
+          isOpen={showResumeOnboarding}
+          userFirstName={
+            (currentUser?.user_metadata?.first_name as string | undefined) ||
+            displayName.split(" ")[0]
+          }
+          onSkip={handleDismissOnboarding}
+          onUploaded={handleOnboardingUploaded}
+        />
+      )}
 
       {/* ============================================================== */}
       {/* 4. SHARED CANONICAL PUBLIC FOOTER                              */}

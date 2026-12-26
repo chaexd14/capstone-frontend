@@ -16,6 +16,11 @@ import {
 } from "lucide-react";
 import { Job } from "@/types/job";
 import { Application } from "@/types/application";
+import type {
+  AccountIdentityResponse,
+  ApplicantProfileResume,
+  ApplicantProfileResumeListResponse,
+} from "@/types/account";
 import {
   Dialog,
   DialogContent,
@@ -24,6 +29,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { FieldError, FormAlertNote } from "@/components/ui/form-error";
@@ -35,6 +41,7 @@ import {
 } from "@/lib/validation";
 import {
   API_BASE_URL,
+  fetchApi,
   getAuthHeaders,
   parseApiErrorPayload,
 } from "@/lib/api";
@@ -44,6 +51,8 @@ import { createClient } from "@/lib/supabase/client";
 interface ApplyModalProps {
   job: Job | null;
   isOpen: boolean;
+  savedResume?: ApplicantProfileResume | null;
+  onSavedResumeChanged?: () => void;
   onClose: () => void;
   onSuccess?: (app: Application) => void;
   onApplicationCreated?: (app: Application) => void;
@@ -52,9 +61,17 @@ interface ApplyModalProps {
 
 type ApplyField = "first_name" | "last_name" | "email" | "phone" | "resume";
 
+function formatResumeSize(bytes: number) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function ApplyModal({
   job,
   isOpen,
+  savedResume,
+  onSavedResumeChanged,
   onClose,
   onSuccess,
   onApplicationCreated,
@@ -65,6 +82,12 @@ export function ApplyModal({
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [localSavedResume, setLocalSavedResume] = useState<ApplicantProfileResume | null>(
+    savedResume ?? null
+  );
+  const [resumeModeOverride, setResumeModeOverride] = useState<"saved" | "upload" | null>(null);
+  const [saveToProfile, setSaveToProfile] = useState(true);
+  const [replaceProfileResume, setReplaceProfileResume] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ApplyField, string | null>>>({});
@@ -86,11 +109,21 @@ export function ApplyModal({
     onApplicationCreatedRef.current = onApplicationCreated;
   }, [onSuccess, onApplicationCreated]);
 
+  const effectiveSavedResume = savedResume ?? localSavedResume;
+  const usableSavedResume =
+    effectiveSavedResume && effectiveSavedResume.processing_status !== "FAILED"
+      ? effectiveSavedResume
+      : null;
+
+  const resumeMode: "saved" | "upload" = !usableSavedResume
+    ? "upload"
+    : resumeModeOverride ?? (file ? "upload" : "saved");
+
   useEffect(() => {
     if (!isOpen) return;
     let active = true;
 
-    async function loadUser() {
+    async function loadUserAndProfile() {
       try {
         const { data: { user } } = await supabase.auth.getUser();
         if (!active) return;
@@ -108,6 +141,30 @@ export function ApplyModal({
             setFirstName((prev) => (!prev ? parts[0] || "" : prev));
             setLastName((prev) => (!prev ? parts.slice(1).join(" ") || "" : prev));
           }
+
+          const [meResp, resumesResp] = await Promise.all([
+            fetchApi<AccountIdentityResponse>("/auth/me/", { cache: "no-store" }).catch(() => null),
+            !savedResume
+              ? fetchApi<ApplicantProfileResumeListResponse>("/profile/resumes/", {
+                  cache: "no-store",
+                }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          if (!active) return;
+          if (meResp?.user) {
+            if (meResp.user.first_name) {
+              setFirstName((prev) => prev || meResp.user.first_name);
+            }
+            if (meResp.user.last_name) {
+              setLastName((prev) => prev || meResp.user.last_name);
+            }
+            if (meResp.user.phone) {
+              setPhone((prev) => prev || meResp.user.phone || "");
+            }
+          }
+          if (resumesResp) {
+            setLocalSavedResume(resumesResp.results?.[0] ?? null);
+          }
         }
       } catch {
         if (active) {
@@ -116,9 +173,9 @@ export function ApplyModal({
         }
       }
     }
-    void loadUser();
+    void loadUserAndProfile();
     return () => { active = false; };
-  }, [isOpen, supabase]);
+  }, [isOpen, supabase, savedResume]);
 
   // Polling effect for real-time background AI evaluation
   const resultId = successResult?.id;
@@ -236,6 +293,7 @@ export function ApplyModal({
       return;
     }
     setFile(selected);
+    setResumeModeOverride("upload");
     setFieldError("resume", null);
     toast.info("Resume Attached", {
       description: `${selected.name} (${(selected.size / 1024 / 1024).toFixed(2)} MB)`,
@@ -283,7 +341,12 @@ export function ApplyModal({
     const lastErr = validateName(lastName, "Last name");
     const emailErr = validateEmail(email);
     const phoneErr = validatePhone(phone, true);
-    const resumeErr = validateResumeFile(file);
+    const resumeErr =
+      resumeMode === "saved"
+        ? usableSavedResume
+          ? null
+          : "Please upload a resume file."
+        : validateResumeFile(file);
 
     setTouched({
       first_name: true,
@@ -324,11 +387,14 @@ export function ApplyModal({
       return;
     }
 
-    const resumeErr = validateResumeFile(file);
-    if (resumeErr || !file) {
-      setFieldError("resume", resumeErr || "Please attach your resume file.");
-      setStep("form");
-      return;
+    const usingSavedResume = resumeMode === "saved" && usableSavedResume !== null;
+    if (!usingSavedResume) {
+      const resumeErr = validateResumeFile(file);
+      if (resumeErr || !file) {
+        setFieldError("resume", resumeErr || "Please attach your resume file.");
+        setStep("form");
+        return;
+      }
     }
 
     if (!userId) {
@@ -353,8 +419,20 @@ export function ApplyModal({
     formData.append("last_name", lastName.trim());
     formData.append("email", email.trim());
     formData.append("phone", phone.trim());
-    formData.append("resume", file);
     formData.append("user_id", userId);
+    const hasExistingSaved = Boolean(effectiveSavedResume);
+    if (usingSavedResume && usableSavedResume) {
+      formData.append("saved_resume_id", String(usableSavedResume.id));
+    } else if (file) {
+      formData.append("resume", file);
+      if (hasExistingSaved) {
+        formData.append("save_to_profile", "false");
+        formData.append("replace_profile_resume", replaceProfileResume ? "true" : "false");
+      } else {
+        formData.append("save_to_profile", saveToProfile ? "true" : "false");
+        formData.append("replace_profile_resume", "false");
+      }
+    }
 
     try {
       const authHeaders = await getAuthHeaders();
@@ -374,7 +452,7 @@ export function ApplyModal({
             last_name: parsed.fieldErrors.last_name || prev.last_name,
             email: parsed.fieldErrors.email || prev.email,
             phone: parsed.fieldErrors.phone || prev.phone,
-            resume: parsed.fieldErrors.resume || prev.resume,
+            resume: parsed.fieldErrors.resume || parsed.fieldErrors.saved_resume_id || prev.resume,
           }));
         }
         setError(parsed.message);
@@ -384,6 +462,10 @@ export function ApplyModal({
 
       const applicationData: Application = await response.json();
       setSuccessResult(applicationData);
+
+      if (!usingSavedResume && ((!hasExistingSaved && saveToProfile) || (hasExistingSaved && replaceProfileResume))) {
+        onSavedResumeChanged?.();
+      }
 
       // Notify parent to record the new application in background without closing modal
       if (onApplicationCreated) {
@@ -434,6 +516,9 @@ export function ApplyModal({
     setUserId(null);
     setPhone("");
     setFile(null);
+    setSaveToProfile(true);
+    setReplaceProfileResume(false);
+    setResumeModeOverride(null);
     setError(null);
     setFieldErrors({});
     setTouched({});
@@ -719,70 +804,163 @@ export function ApplyModal({
                 </div>
               </div>
 
-              {/* Resume Upload Dropzone */}
-              <div className="space-y-1.5 pt-1">
-                <Label className="text-sm font-semibold">
-                  Resume / CV File (.pdf, .docx, .txt) <span className="text-rose-500">*</span>
-                </Label>
-                <label
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setIsDragging(false);
-                  }}
-                  onDrop={handleDrop}
-                  className={`relative flex flex-col items-center justify-center p-6 rounded-xl border-2 border-dashed cursor-pointer transition group focus-within:ring-4 outline-none ${
-                    fieldErrors.resume
-                      ? "border-rose-400 bg-rose-50/40 hover:border-rose-500 focus-within:ring-rose-500/15 focus-within:border-rose-500"
-                      : isDragging
-                      ? "border-primary bg-blue-50/50 focus-within:ring-primary/15"
-                      : file
-                      ? "border-emerald-300 bg-emerald-50/30 hover:border-emerald-400 focus-within:ring-primary/15 focus-within:border-primary"
-                      : "border-border hover:border-primary/60 bg-muted/20 hover:bg-muted/40 focus-within:ring-primary/15 focus-within:border-primary"
-                  }`}
-                >
-                  <Input
-                    type="file"
-                    accept=".pdf,.docx,.txt"
-                    onChange={handleFileChange}
-                    className="sr-only"
-                    aria-label="Upload resume or CV document"
-                    aria-invalid={!!fieldErrors.resume}
-                    aria-describedby={fieldErrors.resume ? "apply-resume-error" : undefined}
-                  />
-                  {file ? (
-                    <div className="flex items-center gap-3 text-foreground">
-                      <FileText className="h-7 w-7 text-primary shrink-0" />
-                      <div className="text-left min-w-0">
-                        <div className="text-sm font-semibold truncate max-w-[340px]">{file.name}</div>
-                        <div className="text-sm text-muted-foreground">
-                          {(file.size / (1024 * 1024)).toFixed(2)} MB · Ready to submit (click to replace)
-                        </div>
+              {/* Resume Selection: Saved Profile Resume or Inline Upload */}
+              <div className="space-y-2.5 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label className="text-sm font-semibold">
+                    Resume / CV <span className="text-rose-500">*</span>
+                  </Label>
+                  <div className="flex items-center gap-3 text-xs">
+                    {usableSavedResume ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFieldError("resume", null);
+                          setResumeModeOverride(resumeMode === "saved" ? "upload" : "saved");
+                        }}
+                        className="font-semibold text-primary hover:underline"
+                      >
+                        {resumeMode === "saved" ? "Upload a different resume" : "Use saved profile resume"}
+                      </button>
+                    ) : null}
+                    <Link
+                      href="/account#resumes"
+                      className="font-medium text-muted-foreground hover:text-foreground hover:underline"
+                    >
+                      Manage resume
+                    </Link>
+                  </div>
+                </div>
+
+                {resumeMode === "saved" && usableSavedResume ? (
+                  <div className="rounded-xl border border-primary/40 bg-primary/5 p-4 flex items-start gap-3">
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+                      <FileText className="size-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-foreground">
+                          {usableSavedResume.original_filename}
+                        </span>
+                        <Badge variant="secondary" className="text-[11px] px-2 py-0">
+                          {usableSavedResume.processing_status === "COMPLETED"
+                            ? "Saved · Ready"
+                            : "Saved · Analyzing…"}
+                        </Badge>
                       </div>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {formatResumeSize(usableSavedResume.file_size)}
+                        {usableSavedResume.processing_status === "COMPLETED"
+                          ? " · Pre-analyzed for faster screening"
+                          : " · Attached from your profile"}
+                      </p>
                     </div>
-                  ) : (
-                    <>
-                      <UploadCloud
-                        className={`h-8 w-8 transition mb-2 ${
-                          fieldErrors.resume
-                            ? "text-rose-500"
-                            : "text-muted-foreground group-hover:text-primary"
-                        }`}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <label
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsDragging(true);
+                      }}
+                      onDragLeave={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsDragging(false);
+                      }}
+                      onDrop={handleDrop}
+                      className={`relative flex flex-col items-center justify-center p-6 rounded-xl border-2 border-dashed cursor-pointer transition group focus-within:ring-4 outline-none ${
+                        fieldErrors.resume
+                          ? "border-rose-400 bg-rose-50/40 hover:border-rose-500 focus-within:ring-rose-500/15 focus-within:border-rose-500"
+                          : isDragging
+                          ? "border-primary bg-blue-50/50 focus-within:ring-primary/15"
+                          : file
+                          ? "border-emerald-300 bg-emerald-50/30 hover:border-emerald-400 focus-within:ring-primary/15 focus-within:border-primary"
+                          : "border-border hover:border-primary/60 bg-muted/20 hover:bg-muted/40 focus-within:ring-primary/15 focus-within:border-primary"
+                      }`}
+                    >
+                      <Input
+                        type="file"
+                        accept=".pdf,.docx,.txt"
+                        onChange={handleFileChange}
+                        className="sr-only"
+                        aria-label="Upload resume or CV document"
+                        aria-invalid={!!fieldErrors.resume}
+                        aria-describedby={fieldErrors.resume ? "apply-resume-error" : undefined}
                       />
-                      <div className="text-sm font-medium text-foreground">
-                        Click or drop resume file here
+                      {file ? (
+                        <div className="flex items-center gap-3 text-foreground">
+                          <FileText className="h-7 w-7 text-primary shrink-0" />
+                          <div className="text-left min-w-0">
+                            <div className="text-sm font-semibold truncate max-w-[340px]">{file.name}</div>
+                            <div className="text-sm text-muted-foreground">
+                              {(file.size / (1024 * 1024)).toFixed(2)} MB · Ready to submit (click to replace)
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <UploadCloud
+                            className={`h-8 w-8 transition mb-2 ${
+                              fieldErrors.resume
+                                ? "text-rose-500"
+                                : "text-muted-foreground group-hover:text-primary"
+                            }`}
+                          />
+                          <div className="text-sm font-medium text-foreground">
+                            Click or drop resume file here
+                          </div>
+                          <div className="text-sm text-muted-foreground mt-1">
+                            Digital PDF, DOCX, or TXT documents up to 10MB
+                          </div>
+                        </>
+                      )}
+                    </label>
+
+                    {!effectiveSavedResume ? (
+                      <div className="rounded-xl border border-border bg-muted/30 p-3">
+                        <label
+                          htmlFor="save-to-profile-checkbox"
+                          className="flex items-center gap-2.5 cursor-pointer select-none text-sm"
+                        >
+                          <Input
+                            id="save-to-profile-checkbox"
+                            type="checkbox"
+                            checked={saveToProfile}
+                            onChange={(e) => setSaveToProfile(e.target.checked)}
+                            className="size-4 rounded border-border text-primary cursor-pointer shrink-0"
+                          />
+                          <span className="font-medium text-foreground">
+                            Save as my profile resume for faster future applications
+                          </span>
+                        </label>
                       </div>
-                      <div className="text-sm text-muted-foreground mt-1">
-                        Digital PDF, DOCX, or TXT documents up to 10MB
+                    ) : (
+                      <div className="rounded-xl border border-border bg-muted/30 p-3 space-y-1">
+                        <label
+                          htmlFor="replace-profile-resume-checkbox"
+                          className="flex items-center gap-2.5 cursor-pointer select-none text-sm"
+                        >
+                          <Input
+                            id="replace-profile-resume-checkbox"
+                            type="checkbox"
+                            checked={replaceProfileResume}
+                            onChange={(e) => setReplaceProfileResume(e.target.checked)}
+                            className="size-4 rounded border-border text-primary cursor-pointer shrink-0"
+                          />
+                          <span className="font-medium text-foreground">
+                            Also replace my saved profile resume
+                          </span>
+                        </label>
+                        <p className="pl-6 text-xs text-muted-foreground">
+                          Leave unchecked to use this file for this application only.
+                        </p>
                       </div>
-                    </>
-                  )}
-                </label>
+                    )}
+                  </div>
+                )}
+
                 <FieldError id="apply-resume-error" message={fieldErrors.resume} />
               </div>
             </div>
@@ -845,13 +1023,19 @@ export function ApplyModal({
                   <span className="font-semibold text-foreground">Applicant:</span>{" "}
                   {firstName} {lastName} ({email} · {phone})
                 </div>
-                {file && (
+                {resumeMode === "saved" && usableSavedResume ? (
+                  <div>
+                    <span className="font-semibold text-foreground">Saved Resume:</span>{" "}
+                    <span className="text-sm">{usableSavedResume.original_filename}</span>{" "}
+                    <span className="text-sm">({formatResumeSize(usableSavedResume.file_size)})</span>
+                  </div>
+                ) : file ? (
                   <div>
                     <span className="font-semibold text-foreground">Resume:</span>{" "}
                     <span className="text-sm">{file.name}</span>{" "}
                     <span className="text-sm">({(file.size / (1024 * 1024)).toFixed(2)} MB)</span>
                   </div>
-                )}
+                ) : null}
               </div>
 
               {disclosureError && (
