@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   ArrowRight,
   Clock,
@@ -33,6 +33,7 @@ import { Section } from "@/components/ui/section";
 import { Separator } from "@/components/ui/separator";
 import { StatusBadge, type StatusBadgeProps } from "@/components/ui/status-badge";
 import { cn } from "@/lib/utils";
+import { RecommendedJobsView } from "./RecommendedJobsView";
 
 interface ApplicationStatusMeta {
   label: string;
@@ -80,7 +81,7 @@ function getApplicationStatusMeta(status?: string): ApplicationStatusMeta {
     return {
       label: "Not Selected",
       sublabel:
-        "Evaluation completed. Specific required skill or credential thresholds were not met for this requisition.",
+        "The hiring team has decided not to proceed with your application for this position. You can explore other roles matching your qualifications.",
       badgeStatus: "neutral",
       stepIndex: 2,
       progressValue: 100,
@@ -130,6 +131,24 @@ export function MyApplicationsView({
   onExplore,
   onOpenJobDetails,
 }: MyApplicationsViewProps) {
+  const [recommendationSourceId, setRecommendationSourceId] = useState<number | null>(null);
+  const recommendationSource = applications.find((app) => app.id === recommendationSourceId && app.status === "REJECTED");
+
+  if (recommendationSource) {
+    return (
+      <RecommendedJobsView
+        key={recommendationSource.id}
+        application={recommendationSource}
+        appliedJobIds={new Set(applications.map((app) => typeof app.job === "number" ? app.job : Number((app.job as { id: number } | null)?.id)))}
+        onBack={() => {
+          setRecommendationSourceId(null);
+          requestAnimationFrame(() => document.getElementById(`find-better-fit-${recommendationSource.id}`)?.focus());
+        }}
+        onExplore={onExplore}
+        onOpenJobDetails={onOpenJobDetails}
+      />
+    );
+  }
   return (
     <div className="space-y-6">
       {/* Header + Shared MetricSummary Strip */}
@@ -306,15 +325,16 @@ export function MyApplicationsView({
                     {statusMeta.sublabel}
                   </p>
 
-                  <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
                     {isRejected && (
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={onExplore}
+                        id={`find-better-fit-${app.id}`}
+                        onClick={() => setRecommendationSourceId(app.id)}
                       >
-                        Browse Similar Roles
+                        Find Better-Fit Jobs
                       </Button>
                     )}
 

@@ -21,7 +21,7 @@ import {
   REJECTION_REASON_OPTIONS,
   RejectionReason,
 } from "@/types/application";
-import { downloadApiFile, fetchApi, prefetchResumeForApplication } from "@/lib/api";
+import { ApiError, downloadApiFile, fetchApi, prefetchResumeForApplication } from "@/lib/api";
 import { useRecruiter } from "@/context/RecruiterContext";
 import { getCandidateDisplayName } from "@/lib/candidate-identity";
 import { cn } from "@/lib/utils";
@@ -97,6 +97,7 @@ export function CandidateAnalysisModal({
   const { updateApplicationStatus, pendingApplicationIds } = useRecruiter();
   const [refreshing, setRefreshing] = useState(false);
   const [downloadingResume, setDownloadingResume] = useState(false);
+  const [downloadingEvaluation, setDownloadingEvaluation] = useState(false);
   const [viewMode, setViewMode] = useState<"split" | "resume" | "evaluation" | "workflow">("split");
   const [isDesktop, setIsDesktop] = useState(true);
   const [showJobRequirements, setShowJobRequirements] = useState(false);
@@ -118,7 +119,7 @@ export function CandidateAnalysisModal({
         }
       });
     return () => controller.abort();
-  }, [applicationSummary?.id, isOpen]);
+  }, [applicationSummary?.id, applicationSummary?.match_result?.updated_at, isOpen]);
 
   const updating = Boolean(application && pendingApplicationIds.has(application.id));
 
@@ -249,6 +250,7 @@ export function CandidateAnalysisModal({
 
   const isIdentityRevealed =
     !anonymize || IDENTITY_REVEAL_STATUSES.has(application.status) || revealedAppId === application.id;
+  const hasCompletedEvaluation = Boolean(application.match_result || applicationSummary?.match_result);
 
   const handleDownloadResume = async () => {
     if (!application.resume) return;
@@ -265,6 +267,27 @@ export function CandidateAnalysisModal({
       });
     } finally {
       setDownloadingResume(false);
+    }
+  };
+
+  const handleDownloadEvaluation = async () => {
+    if (!hasCompletedEvaluation || downloadingEvaluation) return;
+    setDownloadingEvaluation(true);
+    try {
+      await downloadApiFile(
+        `/applications/${application.id}/evaluation-report/`,
+        `talentmatch-evaluation-${application.candidate_code}.pdf`,
+        { method: "POST", body: JSON.stringify({}) }
+      );
+      toast.success("Evaluation PDF downloaded");
+    } catch (error) {
+      toast.error("Evaluation report could not be downloaded", {
+        description: error instanceof ApiError && error.status < 500
+          ? error.message
+          : "Please try again.",
+      });
+    } finally {
+      setDownloadingEvaluation(false);
     }
   };
 
@@ -458,6 +481,27 @@ export function CandidateAnalysisModal({
                     effectiveView === "evaluation" ? "max-w-4xl" : "max-w-3xl"
                   )}
                 >
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">
+                      {hasCompletedEvaluation
+                        ? "Latest completed evaluation · Includes applicant name"
+                        : "PDF available after AI evaluation"}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!hasCompletedEvaluation || downloadingEvaluation}
+                      onClick={() => void handleDownloadEvaluation()}
+                    >
+                      {downloadingEvaluation ? (
+                        <Spinner className="text-current" label="Generating evaluation PDF" />
+                      ) : (
+                        <Download aria-hidden="true" />
+                      )}
+                      {downloadingEvaluation ? "Generating…" : "Generate evaluation PDF"}
+                    </Button>
+                  </div>
                   <CandidatePinpointDossier
                     key={application.id}
                     application={application}

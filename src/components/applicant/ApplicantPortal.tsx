@@ -284,7 +284,7 @@ export function ApplicantPortal({
         const targetId = Number(jobIdParam);
         const targetJob = jobs.find((j) => j.id === targetId);
         if (targetJob) {
-          setSelectedJobForSheet(targetJob);
+          setSelectedJobForSheet((current) => current?.id === targetJob.id ? current : targetJob);
           setIsSheetOpen(true);
         }
       }
