@@ -7,6 +7,12 @@ import { ArrowRight, Search } from "lucide-react";
 import { fetchApi, type PaginatedResponse } from "@/lib/api";
 import { Job } from "@/types/job";
 import { SALARY_RANGES } from "@/lib/salary";
+import {
+  pruneStaleBookmarks,
+  readBookmarkedJobIds,
+  setsEqual,
+  writeBookmarkedJobIds,
+} from "@/lib/bookmarks";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -179,15 +185,8 @@ export default function HomePage() {
     () => false
   );
 
-  const [bookmarkedIds, setBookmarkedIds] = useState<Set<number>>(() => {
-    if (typeof window === "undefined") return new Set<number>();
-    try {
-      const saved = localStorage.getItem("talentmatch_bookmarked_jobs");
-      return saved ? new Set<number>(JSON.parse(saved)) : new Set<number>();
-    } catch {
-      return new Set<number>();
-    }
-  });
+  const [bookmarkedIds, setBookmarkedIds] = useState<Set<number>>(() => readBookmarkedJobIds());
+  const [allJobsLoaded, setAllJobsLoaded] = useState(false);
 
   const [isScrolled, setIsScrolled] = useState(false);
 
@@ -211,6 +210,17 @@ export default function HomePage() {
       try {
         const data = await fetchApi<PaginatedResponse<Job>>("/jobs/?page=1&page_size=6");
         setJobs(data.results);
+        if (!data.next) {
+          setAllJobsLoaded(true);
+          setBookmarkedIds((prev) => {
+            const pruned = pruneStaleBookmarks(prev, data.results);
+            if (!setsEqual(prev, pruned)) {
+              writeBookmarkedJobIds(pruned);
+              return pruned;
+            }
+            return prev;
+          });
+        }
         try {
           sessionStorage.setItem("tm_cached_jobs", JSON.stringify(data.results));
         } catch {
@@ -237,11 +247,7 @@ export default function HomePage() {
           description: `Added "${jobTitle}" to your bookmarks.`,
         });
       }
-      try {
-        localStorage.setItem("talentmatch_bookmarked_jobs", JSON.stringify(Array.from(next)));
-      } catch {
-        // Ignore storage write errors
-      }
+      writeBookmarkedJobIds(next);
       return next;
     });
   };
@@ -282,6 +288,13 @@ export default function HomePage() {
   const activeJobs = useMemo(() => {
     return allOpenJobs.filter((j) => matchesCategory(j, selectedCategory)).slice(0, 5);
   }, [allOpenJobs, selectedCategory]);
+
+  const visibleBookmarkCount = useMemo(() => {
+    if (allJobsLoaded) {
+      return allOpenJobs.filter((j) => bookmarkedIds.has(j.id)).length;
+    }
+    return bookmarkedIds.size;
+  }, [allJobsLoaded, allOpenJobs, bookmarkedIds]);
 
   const getTargetHref = (job: Job) =>
     jobs.length > 0
@@ -355,12 +368,12 @@ export default function HomePage() {
               className="text-muted-foreground hover:text-foreground font-semibold text-sm h-full flex items-center gap-1.5 px-1 transition-colors"
             >
               <span>Bookmarks</span>
-              {mounted && bookmarkedIds.size > 0 && (
+              {mounted && visibleBookmarkCount > 0 && (
                 <Badge
                   variant="secondary"
                   className="rounded-full px-2 py-0.5 tabular-nums"
                 >
-                  {bookmarkedIds.size}
+                  {visibleBookmarkCount}
                 </Badge>
               )}
             </Link>

@@ -996,19 +996,17 @@ export function CreateJobModal({
     }
 
     if (salaryMode === "fixed") {
-      if (minSalaryValue === null) {
-        nextErrors.salary = "Monthly salary is required.";
-      } else if (minSalaryValue <= 0) {
+      if (minSalaryValue !== null && minSalaryValue <= 0) {
         nextErrors.salary = "Enter a monthly salary greater than zero.";
       }
-    } else if (minSalaryValue === null && maxSalaryValue === null) {
-      nextErrors.salary = "Monthly salary range is required.";
-    } else if (minSalaryValue === null || minSalaryValue <= 0) {
-      nextErrors.salary = "Enter a minimum monthly salary greater than zero.";
-    } else if (maxSalaryValue === null || maxSalaryValue <= 0) {
-      nextErrors.salary = "Enter a maximum monthly salary greater than zero.";
-    } else if (maxSalaryValue < minSalaryValue) {
-      nextErrors.salary = "Maximum salary must be greater than or equal to minimum salary.";
+    } else if (minSalaryValue !== null || maxSalaryValue !== null) {
+      if (minSalaryValue === null || minSalaryValue <= 0) {
+        nextErrors.salary = "Enter a minimum monthly salary greater than zero.";
+      } else if (maxSalaryValue === null || maxSalaryValue <= 0) {
+        nextErrors.salary = "Enter a maximum monthly salary greater than zero.";
+      } else if (maxSalaryValue < minSalaryValue) {
+        nextErrors.salary = "Maximum salary must be greater than or equal to minimum salary.";
+      }
     }
 
     setFieldErrors((prev) => ({
@@ -1141,13 +1139,6 @@ export function CreateJobModal({
 
     const salaryMinValue = parseSalaryInput(salaryMin);
     const salaryMaxValue = salaryMode === "fixed" ? salaryMinValue : parseSalaryInput(salaryMax);
-    if (jobStatus === "PUBLISHED" && (salaryMinValue === null || salaryMaxValue === null)) {
-      const salaryError = "Monthly salary is required before publishing. Add an amount or save as draft.";
-      setFieldErrors((prev) => ({ ...prev, salary: salaryError }));
-      toast.warning("Add monthly salary", { description: salaryError });
-      setStep(1);
-      return;
-    }
     if (jobStatus === "PUBLISHED" && jobOverview.trim().length < 40) {
       const overviewError = "Add a job overview of at least 40 characters before publishing, or save as draft.";
       setFieldErrors((prev) => ({ ...prev, jobOverview: overviewError }));
@@ -1461,7 +1452,7 @@ export function CreateJobModal({
                   <FormField
                     label="Monthly salary"
                     htmlFor="job-salary-min"
-                    required
+                    description="Optional — leave blank if salary is not disclosed."
                     error={fieldErrors.salary || undefined}
                     action={
                       <FilterTabs
@@ -1504,12 +1495,7 @@ export function CreateJobModal({
                           }}
                           onBlur={() => {
                             const val = parseSalaryInput(salaryMin);
-                            if (val === null) {
-                              setFieldErrors((prev) => ({
-                                ...prev,
-                                salary: "Monthly salary is required.",
-                              }));
-                            } else if (val <= 0) {
+                            if (val !== null && val <= 0) {
                               setFieldErrors((prev) => ({
                                 ...prev,
                                 salary: "Enter a monthly salary greater than zero.",
@@ -1544,6 +1530,8 @@ export function CreateJobModal({
                               }}
                               onBlur={() => {
                                 const minVal = parseSalaryInput(salaryMin);
+                                const maxVal = parseSalaryInput(salaryMax);
+                                if (minVal === null && maxVal === null) return;
                                 if (minVal === null || minVal <= 0) {
                                   setFieldErrors((prev) => ({
                                     ...prev,
@@ -1580,6 +1568,7 @@ export function CreateJobModal({
                               onBlur={() => {
                                 const minVal = parseSalaryInput(salaryMin);
                                 const maxVal = parseSalaryInput(salaryMax);
+                                if (minVal === null && maxVal === null) return;
                                 if (maxVal === null || maxVal <= 0) {
                                   setFieldErrors((prev) => ({
                                     ...prev,

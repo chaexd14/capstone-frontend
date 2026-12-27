@@ -23,6 +23,12 @@ import {
 import { ApplicantJobCard } from "./ApplicantJobCard";
 import { PublicFooter } from "@/components/layout/PublicFooter";
 import { formatSalary, matchesSalaryRange, SALARY_RANGES } from "@/lib/salary";
+import {
+  pruneStaleBookmarks,
+  readBookmarkedJobIds,
+  setsEqual,
+  writeBookmarkedJobIds,
+} from "@/lib/bookmarks";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -257,19 +263,29 @@ export function ApplicantPortal({
   };
 
   // Bookmarks stored in localStorage
-  const [bookmarkedIds, setBookmarkedIds] = useState<Set<number>>(() => {
-    if (typeof window !== "undefined") {
-      try {
-        const saved = localStorage.getItem("talentmatch_bookmarked_jobs");
-        if (saved) {
-          return new Set<number>(JSON.parse(saved));
-        }
-      } catch {
-        // Ignore storage read errors
+  const [bookmarkedIds, setBookmarkedIds] = useState<Set<number>>(() => readBookmarkedJobIds());
+
+  // Prune stale bookmark IDs once the complete active job list has loaded
+  useEffect(() => {
+    if (!backendOnline || hasMoreJobs || jobs.length === 0) return;
+    setBookmarkedIds((prev) => {
+      const pruned = pruneStaleBookmarks(prev, jobs);
+      if (!setsEqual(prev, pruned)) {
+        writeBookmarkedJobIds(pruned);
+        return pruned;
       }
+      return prev;
+    });
+  }, [backendOnline, hasMoreJobs, jobs]);
+
+  const visibleBookmarkCount = useMemo(() => {
+    if (!hasMoreJobs && jobs.length > 0) {
+      return jobs.filter(
+        (job) => job.status !== "ARCHIVED" && job.status !== "DRAFT" && bookmarkedIds.has(job.id)
+      ).length;
     }
-    return new Set<number>();
-  });
+    return bookmarkedIds.size;
+  }, [hasMoreJobs, jobs, bookmarkedIds]);
 
   const toggleBookmark = (jobId: number, jobTitle: string) => {
     setBookmarkedIds((prev) => {
@@ -285,11 +301,7 @@ export function ApplicantPortal({
           description: `Added "${jobTitle}" to your bookmarks.`,
         });
       }
-      try {
-        localStorage.setItem("talentmatch_bookmarked_jobs", JSON.stringify(Array.from(next)));
-      } catch {
-        // Ignore storage write errors
-      }
+      writeBookmarkedJobIds(next);
       return next;
     });
   };
@@ -477,7 +489,7 @@ export function ApplicantPortal({
       {
         id: "Bookmark",
         label: "Bookmarks",
-        count: bookmarkedIds.size > 0 ? bookmarkedIds.size : undefined,
+        count: visibleBookmarkCount > 0 ? visibleBookmarkCount : undefined,
       },
       {
         id: "My Applications",
@@ -485,7 +497,7 @@ export function ApplicantPortal({
         count: applications.length > 0 ? applications.length : undefined,
       },
     ],
-    [currentUser, bookmarkedIds.size, applications.length]
+    [currentUser, visibleBookmarkCount, applications.length]
   );
 
   const mobilePortalTabs = useMemo<NavTab[]>(
@@ -495,7 +507,7 @@ export function ApplicantPortal({
       {
         id: "Bookmark",
         label: "Saved",
-        count: bookmarkedIds.size > 0 ? bookmarkedIds.size : undefined,
+        count: visibleBookmarkCount > 0 ? visibleBookmarkCount : undefined,
       },
       {
         id: "My Applications",
@@ -503,7 +515,7 @@ export function ApplicantPortal({
         count: applications.length > 0 ? applications.length : undefined,
       },
     ],
-    [currentUser, bookmarkedIds.size, applications.length]
+    [currentUser, visibleBookmarkCount, applications.length]
   );
 
   const activeNavTab: NavTabValue = !currentUser && navTab === "Recommended" ? "Explore" : navTab;
@@ -602,7 +614,7 @@ export function ApplicantPortal({
                 >
                   <span>Saved Positions</span>
                   <span className="font-semibold text-muted-foreground tabular-nums">
-                    {bookmarkedIds.size}
+                    {visibleBookmarkCount}
                   </span>
                 </DropdownMenuItem>
 
