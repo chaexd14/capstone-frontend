@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
-  Sparkles,
   Clock,
   Check,
 } from "lucide-react";
@@ -563,14 +562,6 @@ export function ApplyModal({
           <div className="flex-1 overflow-y-auto py-4">
             {isEvaluating ? (
               <div className="py-4 text-center space-y-5">
-                <div className="relative mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-primary/10 text-primary border border-primary/20 shadow-xs">
-                  <Sparkles className="h-8 w-8 animate-pulse text-primary" />
-                  <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-primary"></span>
-                  </span>
-                </div>
-
                 <div className="space-y-1">
                   <h3 className="text-xl font-bold text-foreground">Application Received</h3>
                   <p className="text-sm text-muted-foreground max-w-md mx-auto">

@@ -5,7 +5,6 @@ import {
   FileText,
   Loader2,
   ShieldCheck,
-  Sparkles,
   UploadCloud,
   X,
 } from "lucide-react";
@@ -144,9 +143,6 @@ export function ResumeOnboardingModal({
     <Dialog open={isOpen} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader className="space-y-2 text-left">
-          <div className="inline-flex size-10 items-center justify-center rounded-xl bg-secondary text-primary">
-            <Sparkles className="size-5" aria-hidden="true" />
-          </div>
           <DialogTitle className="text-xl font-bold tracking-tight">
             {heading}
           </DialogTitle>
