@@ -13,6 +13,124 @@ test("landing page renders and remains within the viewport", async ({ page }) =>
   );
   expect(overflow).toBe(false);
 });
+
+test("landing page shows skeleton loader while open positions load instead of dummy data", async ({
+  page,
+}) => {
+  let releaseJobs!: () => void;
+  const jobsGate = new Promise<void>((resolve) => {
+    releaseJobs = resolve;
+  });
+
+  await page.route("**/api/jobs/**", async (route) => {
+    await jobsGate;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        count: 1,
+        page: 1,
+        page_size: 6,
+        total_pages: 1,
+        next: null,
+        previous: null,
+        results: [
+          {
+            id: 701,
+            title: "Platform Security Engineer",
+            department: "Information Technology",
+            location: "Taguig / Hybrid",
+            employment_type: "Full time",
+            minimum_experience: "3+ yrs",
+            education_requirement: "BS Computer Science",
+            description: "Harden cloud infrastructure and review authentication flows.",
+            job_overview:
+              "Help safeguard recruitment pipelines and candidate privacy across core platform services.",
+            required_skills: ["AppSec", "Python", "PostgreSQL"],
+            preferred_skills: ["Kubernetes"],
+            salary_min: 90000,
+            salary_max: 130000,
+            status: "PUBLISHED",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto("/");
+
+  const skeleton = page.getByRole("status", { name: "Loading open positions" });
+  await expect(skeleton).toBeVisible();
+  await expect(page.getByText("Senior Full-Stack Software Engineer")).toHaveCount(0);
+  await expect(page.getByText("Senior Certified Public Accountant (CPA)")).toHaveCount(0);
+  await expect(page.getByText("0 Open Roles")).toHaveCount(0);
+
+  releaseJobs();
+
+  await expect(skeleton).toBeHidden();
+  await expect(page.getByRole("link", { name: "Platform Security Engineer" })).toBeVisible();
+  await expect(page.getByText("1 Open Role", { exact: true })).toBeVisible();
+});
+
+test("landing page shows retryable error state instead of dummy jobs when job fetch fails", async ({
+  page,
+}) => {
+  let attempts = 0;
+  await page.route("**/api/jobs/**", async (route) => {
+    attempts += 1;
+    if (attempts === 1) {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Temporary server error" }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        count: 1,
+        page: 1,
+        page_size: 6,
+        total_pages: 1,
+        next: null,
+        previous: null,
+        results: [
+          {
+            id: 702,
+            title: "Data Platform Engineer",
+            department: "Information Technology",
+            location: "Remote",
+            employment_type: "Full time",
+            minimum_experience: "3+ yrs",
+            education_requirement: "BS Computer Science",
+            description: "Build reliable analytical pipelines.",
+            job_overview: "Design trustworthy data pipelines supporting recruitment analytics.",
+            required_skills: ["Python", "SQL", "dbt"],
+            preferred_skills: [],
+            salary_min: 80000,
+            salary_max: 120000,
+            status: "PUBLISHED",
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto("/");
+
+  const errorBanner = page.getByRole("alert").filter({ hasText: "Unable to load open positions" });
+  await expect(errorBanner).toBeVisible();
+  await expect(page.getByText("Senior Full-Stack Software Engineer")).toHaveCount(0);
+
+  await errorBanner.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("link", { name: "Data Platform Engineer" })).toBeVisible();
+});
 test("responses enforce a nonce-based content security policy", async ({ request }) => {
   const response = await request.get("/");
   expect(response.ok()).toBeTruthy();

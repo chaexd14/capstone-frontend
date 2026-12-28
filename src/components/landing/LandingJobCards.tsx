@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/card";
 import { IconButton } from "@/components/ui/icon-button";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 export interface DepartmentMeta {
@@ -416,5 +417,147 @@ export function StandardJobCard({
         </CardFooter>
       </div>
     </Card>
+  );
+}
+
+export function FeaturedJobCardSkeleton() {
+  return (
+    <Card className="rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 shadow-[0_10px_28px_rgba(33,150,243,0.10)]">
+      {/* Left Spotlight Panel Skeleton */}
+      <div className="lg:col-span-4 bg-secondary border-b lg:border-b-0 lg:border-r border-border/60 p-6 sm:p-7 flex flex-col justify-between gap-6">
+        <div className="flex items-start justify-between gap-3">
+          <Skeleton className="size-13 shrink-0 rounded-2xl bg-accent" />
+          <Skeleton className="h-6 w-36 rounded-full bg-accent" />
+        </div>
+
+        <div className="space-y-3">
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-36 bg-accent" />
+            <Skeleton className="h-7 w-44 rounded-lg bg-accent" />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Skeleton className="h-6 w-20 rounded-full bg-accent" />
+            <Skeleton className="h-6 w-16 rounded-full bg-accent" />
+            <Skeleton className="h-6 w-16 rounded-full bg-accent" />
+          </div>
+        </div>
+      </div>
+
+      {/* Right Role Details Panel Skeleton */}
+      <div className="lg:col-span-8 flex flex-col justify-between">
+        <CardHeader className="p-6 sm:p-7 pb-3">
+          <div className="flex items-start justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-2">
+              <Skeleton className="h-7 w-3/4 max-w-md rounded-lg" />
+              <Skeleton className="h-4 w-48 max-w-full" />
+            </div>
+            <Skeleton className="size-10 shrink-0 rounded-xl" />
+          </div>
+        </CardHeader>
+
+        <CardContent className="px-6 sm:px-7 pt-0 pb-5 space-y-4">
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-full max-w-[65ch]" />
+            <Skeleton className="h-4 w-4/5 max-w-[52ch]" />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Skeleton className="h-6 w-24 rounded-full" />
+            <Skeleton className="h-6 w-28 rounded-full" />
+            <Skeleton className="h-6 w-20 rounded-full" />
+            <Skeleton className="h-6 w-24 rounded-full" />
+          </div>
+        </CardContent>
+
+        <div className="px-6 sm:px-7">
+          <Separator />
+        </div>
+
+        <CardFooter className="px-6 sm:px-7 py-4 sm:py-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <Skeleton className="h-4 w-16 shrink-0" />
+            <Skeleton className="hidden sm:block h-4 w-52 max-w-full" />
+          </div>
+          <Skeleton className="h-10 w-36 rounded-xl shrink-0" />
+        </CardFooter>
+      </div>
+    </Card>
+  );
+}
+
+export function StandardJobCardSkeleton() {
+  return (
+    <Card className="rounded-3xl flex flex-col justify-between shadow-[0_8px_24px_rgba(33,150,243,0.07)]">
+      <div>
+        <CardHeader className="p-5 sm:p-6 pb-3.5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3.5 min-w-0 flex-1">
+              <Skeleton className="size-12 shrink-0 rounded-2xl" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <Skeleton className="h-6 w-4/5 rounded-lg" />
+                <Skeleton className="h-4 w-3/5" />
+              </div>
+            </div>
+            <Skeleton className="size-10 shrink-0 rounded-xl" />
+          </div>
+        </CardHeader>
+
+        <CardContent className="px-5 sm:px-6 pt-0 pb-4 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Skeleton className="h-6 w-20 rounded-full" />
+              <Skeleton className="h-6 w-16 rounded-full" />
+              <Skeleton className="h-6 w-14 rounded-full" />
+            </div>
+            <Skeleton className="h-6 w-32 rounded-lg shrink-0" />
+          </div>
+
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-full" />
+            <Skeleton className="h-4 w-5/6" />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Skeleton className="h-6 w-20 rounded-lg" />
+            <Skeleton className="h-6 w-24 rounded-lg" />
+            <Skeleton className="h-6 w-18 rounded-lg" />
+            <Skeleton className="h-6 w-20 rounded-lg" />
+          </div>
+        </CardContent>
+      </div>
+
+      <div>
+        <div className="px-5 sm:px-6">
+          <Separator />
+        </div>
+        <CardFooter className="px-5 sm:px-6 py-4 flex items-center justify-between gap-4">
+          <Skeleton className="h-10 w-36 rounded-xl" />
+          <Skeleton className="h-4 w-16" />
+        </CardFooter>
+      </div>
+    </Card>
+  );
+}
+
+export function LandingJobCardsSkeleton({
+  standardCount = 4,
+}: {
+  standardCount?: number;
+}) {
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Loading open positions"
+      className="space-y-6"
+    >
+      <span className="sr-only">Loading open positions</span>
+      <FeaturedJobCardSkeleton />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+        {Array.from({ length: standardCount }).map((_, index) => (
+          <StandardJobCardSkeleton key={index} />
+        ))}
+      </div>
+    </div>
   );
 }
