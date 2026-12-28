@@ -12,7 +12,9 @@ export interface PasswordValidationResult {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const NAME_REGEX = /^[\p{L}\s'.-]+$/u;
-const PHONE_ALLOWED_CHARS_REGEX = /^[+\d\s().-]+$/;
+const PHONE_DIGITS_ONLY_REGEX = /^\d+$/;
+export const MIN_PHONE_DIGITS = 11;
+export const MAX_PHONE_DIGITS = 15;
 
 export function validateEmail(value: string): string | null {
   const trimmed = value.trim();
@@ -101,22 +103,25 @@ export function validatePasswordMatch(password: string, repeatPassword: string):
   return null;
 }
 
+export function sanitizePhoneInput(value: string): string {
+  return value.replace(/\D/g, "").slice(0, MAX_PHONE_DIGITS);
+}
+
 export function validatePhone(value: string, required = true): string | null {
   const trimmed = value.trim();
   if (!trimmed) {
     return required
-      ? "Phone number is required (for example, +63 917 123 4567 or 0917 123 4567)."
+      ? "Phone number is required (for example, 09171234567)."
       : null;
   }
-  if (trimmed.length > 50) {
-    return "Phone number cannot exceed 50 characters.";
+  if (!PHONE_DIGITS_ONLY_REGEX.test(trimmed)) {
+    return "Phone number must contain numbers only (no spaces, dashes, or symbols).";
   }
-  if (!PHONE_ALLOWED_CHARS_REGEX.test(trimmed)) {
-    return "Phone number can only contain digits, spaces, '+', '-', and parentheses.";
+  if (trimmed.length < MIN_PHONE_DIGITS) {
+    return `Phone number must be at least ${MIN_PHONE_DIGITS} digits (for example, 09171234567).`;
   }
-  const digitsOnly = trimmed.replace(/\D/g, "");
-  if (digitsOnly.length < 7 || digitsOnly.length > 15) {
-    return "Enter a valid phone number containing 7 to 15 digits (for example, +63 917 123 4567).";
+  if (trimmed.length > MAX_PHONE_DIGITS) {
+    return `Phone number cannot exceed ${MAX_PHONE_DIGITS} digits.`;
   }
   return null;
 }

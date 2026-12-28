@@ -23,7 +23,12 @@ import {
 } from "@/components/ui/section";
 import { ApiError, fetchApi } from "@/lib/api";
 import { createClient } from "@/lib/supabase/client";
-import { validateName, validatePhone } from "@/lib/validation";
+import {
+  MAX_PHONE_DIGITS,
+  sanitizePhoneInput,
+  validateName,
+  validatePhone,
+} from "@/lib/validation";
 import type { AccountIdentity, AccountIdentityResponse } from "@/types/account";
 
 interface AccountSettingsProps {
@@ -59,7 +64,7 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
   const beginEditing = () => {
     setFirstName(currentIdentity.first_name);
     setLastName(currentIdentity.last_name);
-    setPhone(currentIdentity.phone || "");
+    setPhone(sanitizePhoneInput(currentIdentity.phone || ""));
     setFieldErrors({});
     setEditing(true);
   };
@@ -248,14 +253,16 @@ export function AccountSettings({ identity, onIdentityUpdated }: AccountSettings
                 <Input
                   id="account-phone"
                   type="tel"
+                  inputMode="numeric"
+                  maxLength={MAX_PHONE_DIGITS}
                   value={phone}
                   onChange={(event) => {
-                    setPhone(event.target.value);
+                    setPhone(sanitizePhoneInput(event.target.value));
                     if (fieldErrors.phone) {
                       setFieldErrors((current) => ({ ...current, phone: "" }));
                     }
                   }}
-                  placeholder="e.g. +63 917 123 4567"
+                  placeholder="e.g. 09171234567"
                   autoComplete="tel"
                   aria-invalid={Boolean(fieldErrors.phone)}
                   aria-describedby={fieldErrors.phone ? "account-phone-error" : undefined}

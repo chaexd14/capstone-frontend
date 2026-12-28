@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { EmptyState } from "@/components/ui/feedback";
+import { EmptyState, ErrorState } from "@/components/ui/feedback";
 import { SearchInput } from "@/components/ui/search-input";
 import {
   Select,
@@ -26,11 +26,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/sonner";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { PublicFooter } from "@/components/layout/PublicFooter";
 import {
   FeaturedJobCard,
+  LandingJobCardsSkeleton,
   StandardJobCard,
 } from "@/components/landing/LandingJobCards";
 
@@ -61,109 +63,6 @@ const QUICK_SEARCHES = [
   { label: "Remote Roles", q: "", category: "All", type: "Remote" },
 ];
 
-const FALLBACK_JOBS: Job[] = [
-  {
-    id: 101,
-    title: "Senior Full-Stack Software Engineer",
-    department: "Information Technology",
-    location: "Makati City, Metro Manila",
-    employment_type: "Full time",
-    minimum_experience: "5+ yrs",
-    education_requirement: "BS Computer Science or related field",
-    description:
-      "Architect and maintain scalable Next.js and Python services.\nCollaborate with product and engineering leads on core platform delivery.",
-    job_overview:
-      "Join a product engineering team building dependable tools that help recruiters make structured, evidence-led hiring decisions.",
-    required_skills: ["TypeScript", "React / Next.js", "Python", "PostgreSQL"],
-    preferred_skills: ["Docker", "Tailwind CSS", "Redis"],
-    salary_min: 75_000,
-    salary_max: 110_000,
-    status: "PUBLISHED",
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-  },
-  {
-    id: 102,
-    title: "Senior Certified Public Accountant (CPA)",
-    department: "Finance & Accounting",
-    location: "Makati / Hybrid",
-    employment_type: "Full time",
-    minimum_experience: "3+ yrs",
-    education_requirement: "BS Accountancy with active PRC CPA license",
-    description:
-      "Lead statutory financial reporting, internal audit compliance, and tax reviews.\nPartner with operational units on monthly closing and variance analysis.",
-    job_overview:
-      "Guide financial accuracy and compliance while partnering with operational leaders across a growing organization.",
-    required_skills: ["PRC CPA", "Financial Reporting", "Tax Compliance", "SAP"],
-    preferred_skills: ["Oracle Financials", "QuickBooks"],
-    salary_min: 75_000,
-    salary_max: 110_000,
-    status: "PUBLISHED",
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-  },
-  {
-    id: 103,
-    title: "Civil Site Project Engineer",
-    department: "Engineering & Construction",
-    location: "Taguig (BGC) / Site",
-    employment_type: "Full time",
-    minimum_experience: "2-3 yrs",
-    education_requirement: "BS Civil Engineering with PRC license",
-    description:
-      "Supervise structural site execution, contractor schedules, and quality assurance.\nPrepare quantity takeoffs, progress billing, and AutoCAD revisions.",
-    job_overview:
-      "Help deliver complex construction projects by coordinating safe, accurate, and timely work across the project site.",
-    required_skills: ["PRC Civil Engineer", "AutoCAD", "Site Supervision", "Project Estimation"],
-    preferred_skills: ["Primavera P6", "Revit"],
-    salary_min: 60_000,
-    salary_max: 95_000,
-    status: "PUBLISHED",
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-  },
-  {
-    id: 104,
-    title: "B2B Corporate Sales & Account Executive",
-    department: "Sales & Business Development",
-    location: "Mandaluyong / Hybrid",
-    employment_type: "Full time",
-    minimum_experience: "2+ yrs",
-    education_requirement: "Bachelor's Degree in Business or related field",
-    description:
-      "Manage full-cycle enterprise client acquisition and strategic account expansion.\nConduct executive product briefings, commercial proposals, and contract closures.",
-    job_overview:
-      "Build lasting enterprise partnerships and help customers adopt solutions that support measurable business growth.",
-    required_skills: ["B2B Sales", "Lead Generation", "Pipeline Management", "Negotiation"],
-    preferred_skills: ["HubSpot CRM", "Enterprise Software Sales"],
-    salary_min: 50_000,
-    salary_max: 75_000,
-    status: "PUBLISHED",
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-  },
-  {
-    id: 105,
-    title: "Registered Staff Nurse (Emergency & Critical Care)",
-    department: "Healthcare & Medical",
-    location: "Quezon City / On-site",
-    employment_type: "Full time",
-    minimum_experience: "1-2 yrs",
-    education_requirement: "BS Nursing with active PRC RN & BLS/ACLS certification",
-    description:
-      "Deliver acute patient triage, vital telemetry monitoring, and emergency care protocols.\nCoordinate multidisciplinary treatment plans with attending physicians.",
-    job_overview:
-      "Join a multidisciplinary clinical team providing responsive, compassionate care in critical patient moments.",
-    required_skills: ["PRC Registered Nurse", "BLS / ACLS", "Emergency Triage", "Patient Telemetry"],
-    preferred_skills: ["IV Therapy Certified", "Hospital Information Systems"],
-    salary_min: 35_000,
-    salary_max: 60_000,
-    status: "PUBLISHED",
-    created_at: "2026-01-01T00:00:00Z",
-    updated_at: "2026-01-01T00:00:00Z",
-  },
-];
-
 function matchesCategory(job: Job, category: string): boolean {
   if (category === "All") return true;
   const dept = (job.department || "").toLowerCase();
@@ -174,6 +73,9 @@ function matchesCategory(job: Job, category: string): boolean {
 export default function HomePage() {
   const router = useRouter();
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [isLoadingJobs, setIsLoadingJobs] = useState(true);
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedJobType, setSelectedJobType] = useState("All");
   const [selectedCategory, setSelectedCategory] = useState("All");
@@ -200,16 +102,37 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+
     const loadJobs = async () => {
-      try {
-        const cached = sessionStorage.getItem("tm_cached_jobs");
-        if (cached) setJobs(JSON.parse(cached));
-      } catch {
-        // Ignore storage read errors
+      let hydratedFromCache = false;
+      if (reloadKey === 0) {
+        let cachedJobs: Job[] | null = null;
+        try {
+          const cached = sessionStorage.getItem("tm_cached_jobs");
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              cachedJobs = parsed;
+            }
+          }
+        } catch {
+          // Ignore storage read errors
+        }
+        if (cachedJobs) {
+          await Promise.resolve();
+          if (cancelled) return;
+          setJobs(cachedJobs);
+          setIsLoadingJobs(false);
+          hydratedFromCache = true;
+        }
       }
+
       try {
         const data = await fetchApi<PaginatedResponse<Job>>("/jobs/?page=1&page_size=6");
+        if (cancelled) return;
         setJobs(data.results);
+        setJobsError(null);
         if (!data.next) {
           setAllJobsLoaded(true);
           setBookmarkedIds((prev) => {
@@ -227,11 +150,28 @@ export default function HomePage() {
           // Ignore storage write errors
         }
       } catch {
-        // Fallback jobs remain available when backend is unreachable
+        if (cancelled) return;
+        if (!hydratedFromCache) {
+          setJobsError("We couldn't load open positions right now. Please try again in a moment.");
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingJobs(false);
+        }
       }
     };
-    loadJobs();
-  }, []);
+
+    void loadJobs();
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  const handleRetryJobs = () => {
+    setIsLoadingJobs(true);
+    setJobsError(null);
+    setReloadKey((prev) => prev + 1);
+  };
 
   const toggleBookmark = (jobId: number, jobTitle: string) => {
     setBookmarkedIds((prev) => {
@@ -273,16 +213,14 @@ export default function HomePage() {
   };
 
   const allOpenJobs = useMemo(() => {
-    return jobs.length > 0
-      ? jobs
-          .filter((j) => j.status !== "ARCHIVED" && j.status !== "DRAFT" && j.status !== "CLOSED")
-          .sort((a, b) => {
-            const aIsTest = a.title.toLowerCase().includes("test") ? 1 : 0;
-            const bIsTest = b.title.toLowerCase().includes("test") ? 1 : 0;
-            if (aIsTest !== bIsTest) return aIsTest - bIsTest;
-            return (b.required_skills?.length || 0) - (a.required_skills?.length || 0);
-          })
-      : FALLBACK_JOBS;
+    return jobs
+      .filter((j) => j.status !== "ARCHIVED" && j.status !== "DRAFT" && j.status !== "CLOSED")
+      .sort((a, b) => {
+        const aIsTest = a.title.toLowerCase().includes("test") ? 1 : 0;
+        const bIsTest = b.title.toLowerCase().includes("test") ? 1 : 0;
+        if (aIsTest !== bIsTest) return aIsTest - bIsTest;
+        return (b.required_skills?.length || 0) - (a.required_skills?.length || 0);
+      });
   }, [jobs]);
 
   const activeJobs = useMemo(() => {
@@ -296,10 +234,7 @@ export default function HomePage() {
     return bookmarkedIds.size;
   }, [allJobsLoaded, allOpenJobs, bookmarkedIds]);
 
-  const getTargetHref = (job: Job) =>
-    jobs.length > 0
-      ? `/careers?jobId=${job.id}`
-      : `/careers?q=${encodeURIComponent(job.title)}`;
+  const getTargetHref = (job: Job) => `/careers?jobId=${job.id}`;
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col font-sans">
@@ -553,9 +488,14 @@ export default function HomePage() {
                 <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground">
                   Open Positions
                 </h2>
-                <StatusBadge status="info" className="tabular-nums">
-                  {allOpenJobs.length} Open Roles
-                </StatusBadge>
+                {isLoadingJobs ? (
+                  <Skeleton className="h-7 w-28 rounded-full" />
+                ) : !jobsError || allOpenJobs.length > 0 ? (
+                  <StatusBadge status="info" className="tabular-nums">
+                    {allOpenJobs.length}{" "}
+                    {allOpenJobs.length === 1 ? "Open Role" : "Open Roles"}
+                  </StatusBadge>
+                ) : null}
               </div>
               <p className="text-sm text-muted-foreground max-w-[70ch]">
                 Select any role below to view full qualifications and apply in the Applicant Portal.
@@ -577,7 +517,27 @@ export default function HomePage() {
             </Button>
           </div>
 
-          {activeJobs.length === 0 ? (
+          {isLoadingJobs ? (
+            <LandingJobCardsSkeleton />
+          ) : jobsError && allOpenJobs.length === 0 ? (
+            <Card>
+              <ErrorState
+                title="Unable to load open positions"
+                description={jobsError}
+                actionLabel="Try again"
+                onAction={handleRetryJobs}
+              />
+            </Card>
+          ) : allOpenJobs.length === 0 ? (
+            <Card>
+              <EmptyState
+                title="No open positions right now"
+                description="There are currently no published job openings. Check back soon or explore the Applicant Portal."
+                actionLabel="Open Applicant Portal"
+                onAction={() => router.push("/careers")}
+              />
+            </Card>
+          ) : activeJobs.length === 0 ? (
             <Card>
               <EmptyState
                 title="No open roles in this department"

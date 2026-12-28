@@ -33,6 +33,8 @@ import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { FieldError, FormAlertNote } from "@/components/ui/form-error";
 import {
+  MAX_PHONE_DIGITS,
+  sanitizePhoneInput,
   validateName,
   validateEmail,
   validatePhone,
@@ -158,7 +160,7 @@ export function ApplyModal({
               setLastName((prev) => prev || meResp.user.last_name);
             }
             if (meResp.user.phone) {
-              setPhone((prev) => prev || meResp.user.phone || "");
+              setPhone((prev) => prev || sanitizePhoneInput(meResp.user.phone || ""));
             }
           }
           if (resumesResp) {
@@ -772,11 +774,13 @@ export function ApplyModal({
                   <Input
                     id="phone"
                     type="tel"
+                    inputMode="numeric"
+                    maxLength={MAX_PHONE_DIGITS}
                     value={phone}
                     error={!!fieldErrors.phone}
                     aria-describedby={fieldErrors.phone ? "apply-phone-error" : undefined}
                     onChange={(e) => {
-                      const val = e.target.value;
+                      const val = sanitizePhoneInput(e.target.value);
                       setPhone(val);
                       if (error) setError(null);
                       if (touched.phone || fieldErrors.phone) {
@@ -789,7 +793,7 @@ export function ApplyModal({
                       setTouched((prev) => ({ ...prev, phone: true }));
                       setFieldError("phone", validatePhone(phone, true));
                     }}
-                    placeholder="e.g. +63 917 123 4567"
+                    placeholder="e.g. 09171234567"
                   />
                   <FieldError id="apply-phone-error" message={fieldErrors.phone} />
                 </div>
